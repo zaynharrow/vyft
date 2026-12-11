@@ -33,13 +33,9 @@ export async function create(
   await page.getByTestId("service-create-submit").click();
   await createResponse;
 
-  const fullName = input.name.startsWith(`${project.slug}-`)
-    ? input.name
-    : `${project.slug}-${input.name}`;
-
   await expect(
-    page.locator(`[data-testid="service.node"][data-name="${fullName}"]`),
+    page.locator(`[data-testid="service.node"][data-name="${input.name}"]`),
   ).toBeVisible({ timeout: 30_000 });
 
-  return fullName;
+  return input.name;
 }

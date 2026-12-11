@@ -100,7 +100,7 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: start kind cluster + operator
-        run: bash hack/cluster.sh deploy
+        run: bash hack/cluster.sh deploy --ui --dex
 
       - run: pnpm install --frozen-lockfile
 

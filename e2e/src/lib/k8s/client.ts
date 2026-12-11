@@ -1,20 +1,13 @@
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  AppsV1Api,
+  CoreV1Api,
+  CustomObjectsApi,
+  KubeConfig,
+} from "@kubernetes/client-node";
 
-import { AppsV1Api, CoreV1Api, KubeConfig } from "@kubernetes/client-node";
+import { KUBECONFIG } from "../../../config.ts";
 
-const repoRoot = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "..",
-  "..",
-  "..",
-  "..",
-);
-const defaultKubeconfig = resolve(repoRoot, ".kube", "config");
-
-export function kubeconfig(
-  path: string = process.env.KUBECONFIG ?? defaultKubeconfig,
-): KubeConfig {
+export function kubeconfig(path: string = KUBECONFIG): KubeConfig {
   const kc = new KubeConfig();
   kc.loadFromFile(path);
   return kc;
@@ -26,6 +19,10 @@ export function core(path?: string): CoreV1Api {
 
 export function apps(path?: string): AppsV1Api {
   return kubeconfig(path).makeApiClient(AppsV1Api);
+}
+
+export function custom(path?: string): CustomObjectsApi {
+  return kubeconfig(path).makeApiClient(CustomObjectsApi);
 }
 
 export function namespaceFor(slug: string, env = "production"): string {

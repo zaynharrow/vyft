@@ -1,23 +1,32 @@
-import { test as base } from "@playwright/test";
+import { type APIRequestContext, type Page, test as base } from "@playwright/test";
 
-import { remove } from "./project/actions.ts";
+import { type User, storageState } from "../../config.ts";
+import { deleteProject } from "./api.ts";
 
-/**
- * Adds a `slug` fixture: each test gets a unique slug and an afterEach
- * that deletes the project (if it was created). Cleanup is best-effort.
- */
-export const test = base.extend<{ slug: string }>({
-  slug: async ({ page }, use) => {
-    const slug = `smoke-${Math.random().toString(36).slice(2, 6)}`;
+export interface Session {
+  page: Page;
+  request: APIRequestContext;
+}
+
+// slug: a unique project name per test; the project is deleted afterwards.
+// as: a browser session logged in as another user from the setup project.
+export const test = base.extend<{ slug: string; as: (user: User) => Promise<Session> }>({
+  slug: async ({ request }, use) => {
+    const slug = `e2e-${Math.random().toString(36).slice(2, 7)}`;
     try {
       await use(slug);
     } finally {
-      try {
-        await remove(page, slug);
-      } catch {
-        // best-effort
-      }
+      await deleteProject(request, slug).catch(() => {});
     }
+  },
+  as: async ({ browser }, use) => {
+    const contexts: Awaited<ReturnType<typeof browser.newContext>>[] = [];
+    await use(async (user) => {
+      const context = await browser.newContext({ storageState: storageState(user) });
+      contexts.push(context);
+      return { page: await context.newPage(), request: context.request };
+    });
+    for (const c of contexts) await c.close();
   },
 });
 

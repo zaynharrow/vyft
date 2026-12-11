@@ -37,14 +37,12 @@ export async function create(
   };
 }
 
+/** Deletes the project from its settings page, as a user with delete rights. */
 export async function remove(page: Page, slug: string): Promise<void> {
-  const res = await page.goto(`/projects/${slug}/settings`, {
-    waitUntil: "domcontentloaded",
-  });
-  if (res && res.status() === 404) return;
-
+  await page.goto(`/projects/${slug}/settings`);
+  // The button appears once the user's permissions have loaded.
   const trigger = page.getByRole("button", { name: "Delete project" });
-  if ((await trigger.count()) === 0) return;
+  await expect(trigger).toBeVisible();
   await trigger.click();
 
   const dialog = page.getByRole("alertdialog");

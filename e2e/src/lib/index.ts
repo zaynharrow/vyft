@@ -1,3 +1,4 @@
+export * as api from "./api.ts";
 export { expect, test } from "./fixtures.ts";
 export * as k8s from "./k8s/index.ts";
 export * as project from "./project/index.ts";

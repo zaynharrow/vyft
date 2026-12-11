@@ -1,3 +1,4 @@
 .kube/
 test-results/
 playwright-report/
+.auth/
