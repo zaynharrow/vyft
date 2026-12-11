@@ -98,6 +98,10 @@ jobs:
               *) args=("${BUMP}" "${args[@]}") ;;
             esac
           fi
+          # Without an earlier v* tag, Nx needs to be told this is the first release.
+          if ! git describe --tags --abbrev=0 --match 'v*' >/dev/null 2>&1; then
+            args+=(--first-release)
+          fi
           pnpm nx release "${args[@]}"
         env:
           BUMP: ${{ inputs.bump }}

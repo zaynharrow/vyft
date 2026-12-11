@@ -9,7 +9,9 @@
     "preview": "astro preview"
   },
   "dependencies": {
+    "@astrojs/markdown-satteri": "^0.4.10",
     "@astrojs/starlight": "^0.43.2",
+    "@vyft/ui": "workspace:*",
     "astro": "^7.4.14",
     "sharp": "^0.35.6",
     "starlight-theme-black": "^0.7.2"

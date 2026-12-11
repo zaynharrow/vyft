@@ -34,7 +34,20 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # The newest release, pre-releases included: Vyft is in alpha, so every
+      # release is a pre-release, which "gh release download" alone skips.
+      # The sites show its version and stage, and serve its install.yaml.
+      - name: Find the newest release
+        id: release
+        run: |
+          tag="$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty')"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - run: pnpm --filter @vyft/marketing --filter @vyft/docs build
+        env:
+          VYFT_VERSION: ${{ steps.release.outputs.tag }}
 
       - name: Combine build outputs
         run: |
@@ -42,16 +55,14 @@ jobs:
           cp -r apps/marketing/dist/* _site/
           cp -r apps/docs/dist/* _site/docs/
 
-      # The newest release, pre-releases included: Vyft is in alpha, so every
-      # release is a pre-release, which "gh release download" alone skips.
       - name: Add install.yaml from the newest release
         run: |
-          tag="$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty')"
-          if [[ -z "${tag}" ]] || ! gh release download "${tag}" --repo "${GITHUB_REPOSITORY}" --pattern install.yaml --dir _site; then
+          if [[ -z "${TAG}" ]] || ! gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --pattern install.yaml --dir _site; then
             echo "::warning::No release with install.yaml yet; vyft.dev/install.yaml will 404"
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

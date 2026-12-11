@@ -1,6 +1,11 @@
 ---
 import "../styles/global.css";
+import { release } from "@vyft/ui/release";
 import BrandMark from "../components/BrandMark.astro";
+
+// The newest release, set by the Pages workflow. Pre-releases get a notice.
+const current = release.current();
+const preRelease = current && current.stage !== "stable" ? current : undefined;
 
 const resourceMap = [
   { crd: "Project", target: "Namespace and shared project scope" },
@@ -53,7 +58,7 @@ const workspaceTabs = [
     <meta name="theme-color" content="#0e1011" />
     <meta
       name="description"
-      content="Open source platform for deploying apps on Kubernetes, in alpha. Connect a GitHub repo, promote verified image digests, and keep plain Kubernetes underneath."
+      content={`Open source platform for deploying apps on Kubernetes${preRelease ? `, in ${release.label(preRelease.stage).toLowerCase()}` : ""}. Connect a GitHub repo, promote verified image digests, and keep plain Kubernetes underneath.`}
     />
     <meta property="og:site_name" content="Vyft" />
     <meta property="og:title" content="Vyft — Deploy to your own Kubernetes" />
@@ -138,16 +143,20 @@ const workspaceTabs = [
         <div class="m-container">
           <div class="grid items-center gap-10 lg:grid-cols-12 lg:gap-12">
             <div class="min-w-0 lg:col-span-5">
-              <a
-                href="https://github.com/zaynharrow/vyft/releases"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="m-alpha mb-5"
-                data-testid="alpha-notice"
-              >
-                <span class="m-alpha-tag">Alpha</span>
-                <span>Not for production yet</span>
-              </a>
+              {preRelease && (
+                <a
+                  href={preRelease.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="m-alpha mb-5"
+                  title={preRelease.tag}
+                  data-testid="release-notice"
+                  data-version={preRelease.version}
+                >
+                  <span class="m-alpha-tag">{release.label(preRelease.stage)}</span>
+                  <span>Not for production yet</span>
+                </a>
+              )}
               <h1 class="m-h1">Deploy to your own Kubernetes.</h1>
               <p class="m-lead mt-4">
                 A light platform layer over any cluster. Connect a GitHub

@@ -5,6 +5,7 @@ Open source platform for deploying apps. Connect a GitHub repo and Vyft deploys 
 > **Alpha.** Releases can break things between versions. Not for production yet.
 
 [![CI](https://github.com/zaynharrow/vyft/actions/workflows/ci.yml/badge.svg)](https://github.com/zaynharrow/vyft/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/zaynharrow/vyft?include_prereleases&sort=semver)](https://github.com/zaynharrow/vyft/releases)
 [![License](https://img.shields.io/github/license/zaynharrow/vyft)](LICENSE)
 
 ## What it does

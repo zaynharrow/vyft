@@ -6,6 +6,7 @@
   "exports": {
     "./tokens.css": "./src/tokens.css",
     "./tailwind.css": "./src/tailwind.css",
-    "./brand": "./src/brand.ts"
+    "./brand": "./src/brand.ts",
+    "./release": "./src/release.ts"
   }
 }

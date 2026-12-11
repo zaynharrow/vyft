@@ -1,13 +1,22 @@
 // @ts-check
 
+import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
+import { release } from "@vyft/ui/release";
 import { defineConfig } from "astro/config";
 import starlightThemeBlack from "starlight-theme-black";
+import { releasePlugin } from "./src/plugins/release.ts";
 
 // https://astro.build/config
 export default defineConfig({
   site: "https://vyft.dev",
   base: "/docs",
+  markdown: {
+    // Fills in <version> and drops pre-release notices once stable.
+    processor: satteri({
+      mdastPlugins: [releasePlugin.plugin(release.current())],
+    }),
+  },
   integrations: [
     starlight({
       title: "Vyft",

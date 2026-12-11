@@ -72,12 +72,26 @@ test("the homepage has no horizontal scroll on a phone", async ({ browser }) => 
   await page.close();
 });
 
-test("the homepage and docs say Vyft is in alpha", async ({ page }) => {
+// The site is built from the newest GitHub release, so it can't drift from it.
+test("the homepage and docs match the newest release", async ({ page, request }) => {
+  const res = await request.get("https://api.github.com/repos/zaynharrow/vyft/releases?per_page=1");
+  expect(res.ok()).toBe(true);
+  const [newest] = await res.json();
+  test.skip(!newest, "no release yet");
+  const version = String(newest.tag_name).replace(/^v/, "");
+
   await page.goto("/");
-  const notice = page.getByTestId("alpha-notice");
-  await expect(notice).toContainText("Alpha");
-  await expect(notice).toHaveAttribute("href", "https://github.com/zaynharrow/vyft/releases");
+  const notice = page.getByTestId("release-notice");
+  if (newest.prerelease) {
+    await expect(notice).toHaveAttribute("data-version", version);
+    await expect(notice).toHaveAttribute("href", newest.html_url);
+    await expect(notice).toContainText(/Alpha|Beta|Release candidate/);
+  } else {
+    await expect(notice).toHaveCount(0);
+  }
 
   await page.goto("/docs/getting-started/installation/");
-  await expect(page.locator("aside").filter({ hasText: "Vyft is in alpha" })).toBeVisible();
+  await expect(page.locator("main").getByText(`--version ${version}`).first()).toBeVisible();
+  await expect(page.locator("main")).not.toContainText("<version>");
+  await expect(page.locator(".starlight-aside--caution")).toHaveCount(newest.prerelease ? 1 : 0);
 });

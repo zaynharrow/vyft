@@ -385,7 +385,7 @@ footer {
   border-color: var(--m-accent);
 }
 
-/* Alpha notice above the hero heading */
+/* Pre-release notice above the hero heading */
 .m-alpha {
   display: inline-flex;
   max-width: 100%;
