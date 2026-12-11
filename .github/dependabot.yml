@@ -48,3 +48,35 @@ updates:
           - "*"
         update-types:
           - major
+
+  - package-ecosystem: gomod
+    directory: /apps/operator
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      gomod-minor:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      gomod-major:
+        patterns:
+          - "*"
+        update-types:
+          - major
+
+  - package-ecosystem: docker
+    directories:
+      - /apps/backend
+      - /apps/operator
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns:
+          - "*"
