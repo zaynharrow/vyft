@@ -1,0 +1,13 @@
+# error: tag is not allowed when release type is pin
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: acme-a3
+  namespace: acme-staging
+spec:
+  service: acme-a3
+  release:
+    type: pin
+    config:
+      tag: main
+      digest: sha256:4f1c2b3a4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8

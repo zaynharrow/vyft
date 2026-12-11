@@ -1,0 +1,18 @@
+{
+  "name": "@vyft/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "e2e": "playwright test",
+    "e2e:headed": "playwright test --headed"
+  },
+  "dependencies": {
+    "@kubernetes/client-node": "^2.0.2",
+    "@playwright/test": "^1.65.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "~6.0.3"
+  }
+}

@@ -1,0 +1,61 @@
+# Two podinfo Services in staging and production. The operator creates one
+# ServiceInstance per Service per Environment, tracking the "6.7.1" tag.
+apiVersion: vyft.dev/v1alpha1
+kind: Project
+metadata:
+  name: demo
+spec:
+  displayName: Demo
+  variables:
+    - name: PODINFO_UI_MESSAGE
+      value: hello from vyft
+---
+apiVersion: vyft.dev/v1alpha1
+kind: Environment
+metadata:
+  name: demo-staging
+spec:
+  project: demo
+---
+apiVersion: vyft.dev/v1alpha1
+kind: Environment
+metadata:
+  name: demo-production
+spec:
+  project: demo
+---
+apiVersion: vyft.dev/v1alpha1
+kind: Service
+metadata:
+  name: demo-api
+spec:
+  project: demo
+  source:
+    type: github
+    config:
+      repo: stefanprodan/podinfo
+      image: ghcr.io/stefanprodan/podinfo
+      tag: 6.7.1
+  port: 9898
+  healthCheck:
+    path: /healthz
+---
+apiVersion: vyft.dev/v1alpha1
+kind: Service
+metadata:
+  name: demo-web
+spec:
+  project: demo
+  source:
+    type: github
+    config:
+      repo: stefanprodan/podinfo
+      image: ghcr.io/stefanprodan/podinfo
+      tag: 6.7.1
+  port: 9898
+  healthCheck:
+    path: /readyz
+  env:
+    - name: PODINFO_BACKEND_URL
+      valueFrom:
+        serviceRef: { name: demo-api, output: internalUrl }

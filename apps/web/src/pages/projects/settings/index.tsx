@@ -1,0 +1,226 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { LoaderIcon, Trash2Icon } from "lucide-react";
+import { useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router";
+import { toast } from "sonner";
+import { envLabel } from "@/components/project/env-switcher";
+import { Button } from "@/components/ui/button";
+import { DangerZone } from "@/components/ui/danger-zone";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import * as api from "@/lib/api";
+
+const triggerClasses =
+  "after:!hidden data-selected:bg-accent data-selected:text-foreground rounded-md";
+
+function Section({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="space-y-4">
+      <div>
+        <h2 className="text-base font-semibold">{title}</h2>
+        {description && (
+          <p className="text-xs text-muted-foreground mt-0.5">{description}</p>
+        )}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function GeneralTab() {
+  const { project = "" } = useParams<{ project: string }>();
+  const navigate = useNavigate();
+  const { data: projectData } = useQuery({
+    ...api.projects.get(project),
+    enabled: !!project,
+  });
+  const { data: environments = [] } = useQuery({
+    ...api.environments.list(project),
+    enabled: !!project,
+  });
+
+  const [draftName, setDraftName] = useState<string | null>(null);
+  const currentLabel = projectData?.spec.displayName || projectData?.name || "";
+  const displayName = draftName ?? currentLabel;
+
+  const updateProject = useMutation(api.projects.update);
+  const deleteProject = useMutation(api.projects.remove);
+  const deleteEnv = useMutation(api.environments.remove);
+
+  return (
+    <div className="space-y-8">
+      <Section
+        title="Project"
+        description="Manage your project display name and identity."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (
+              !projectData ||
+              displayName.trim() === currentLabel ||
+              !displayName.trim() ||
+              updateProject.isPending
+            ) {
+              return;
+            }
+            updateProject.mutate(
+              { name: projectData.name, displayName: displayName.trim() },
+              {
+                onSuccess: () => {
+                  setDraftName(null);
+                  toast.success("Project updated");
+                },
+                onError: (err) =>
+                  toast.error(
+                    err instanceof Error
+                      ? err.message
+                      : "Failed to update project",
+                  ),
+              },
+            );
+          }}
+          className="max-w-sm space-y-3"
+        >
+          <Field>
+            <FieldLabel className="text-xs">Display name</FieldLabel>
+            <Input
+              value={displayName}
+              onChange={(e) => setDraftName(e.target.value)}
+            />
+          </Field>
+          <Button
+            type="submit"
+            size="sm"
+            isDisabled={
+              !projectData ||
+              displayName.trim() === currentLabel ||
+              !displayName.trim() ||
+              updateProject.isPending
+            }
+          >
+            {updateProject.isPending && (
+              <LoaderIcon className="size-3.5 animate-spin" />
+            )}
+            Save
+          </Button>
+        </form>
+      </Section>
+
+      <Section
+        title="Environments"
+        description="Each environment maps to a Kubernetes namespace managed by the operator."
+      >
+        <div className="max-w-lg divide-y rounded-md border text-sm">
+          {environments.length === 0 ? (
+            <p className="px-4 py-3 text-xs text-muted-foreground">
+              No environments.
+            </p>
+          ) : (
+            environments.map((env) => (
+              <div
+                key={env.name}
+                className="flex items-center justify-between gap-4 px-4 py-2 hover:bg-muted/40 transition-colors"
+              >
+                <div>
+                  <p className="text-sm font-medium">
+                    {envLabel(env, project)}
+                  </p>
+                  <p className="font-mono text-xs text-muted-foreground">
+                    {env.name} · {env.status.phase ?? "Pending"}
+                  </p>
+                </div>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={`Delete environment ${env.name}`}
+                  className="text-muted-foreground hover:text-destructive"
+                  isDisabled={deleteEnv.isPending}
+                  onPress={() =>
+                    deleteEnv.mutate(
+                      { project, env: env.name },
+                      {
+                        onSuccess: () => toast.success(`Deleted ${env.name}`),
+                        onError: (err) =>
+                          toast.error(
+                            err instanceof Error
+                              ? err.message
+                              : `Failed to delete ${env.name}`,
+                          ),
+                      },
+                    )
+                  }
+                >
+                  <Trash2Icon className="size-3.5" />
+                </Button>
+              </div>
+            ))
+          )}
+        </div>
+      </Section>
+
+      <DangerZone
+        title="Delete project"
+        description="Permanently delete this project and all of its environments, services, and namespaces."
+        action="Delete project"
+        onAction={async () => {
+          if (!projectData) return;
+          await deleteProject.mutateAsync(projectData.name);
+          navigate("/");
+        }}
+        disabled={deleteProject.isPending}
+        confirmTitle="Are you absolutely sure?"
+        confirmDescription="This will permanently delete this project and cascade-delete all environments, services, and Kubernetes namespaces."
+        confirmInput={project}
+      />
+    </div>
+  );
+}
+
+export default function Settings() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") ?? "general";
+
+  return (
+    <Tabs
+      selectedKey={activeTab}
+      orientation="vertical"
+      className="gap-8 h-full"
+      onSelectionChange={(tab) => {
+        const key = String(tab);
+        if (key === "general") {
+          searchParams.delete("tab");
+        } else {
+          searchParams.set("tab", key);
+        }
+        setSearchParams(searchParams, { replace: true });
+      }}
+    >
+      <div className="w-44 shrink-0 p-12">
+        <h1 className="text-2xl font-semibold mb-6">Settings</h1>
+        <TabsList variant="line">
+          <TabsTrigger id="general" className={triggerClasses}>
+            General
+          </TabsTrigger>
+        </TabsList>
+      </div>
+      <ScrollArea className="flex-1 min-w-0">
+        <div className="pt-26 px-8 pb-8">
+          <TabsContent id="general">
+            <GeneralTab />
+          </TabsContent>
+        </div>
+      </ScrollArea>
+    </Tabs>
+  );
+}

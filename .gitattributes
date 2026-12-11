@@ -1,0 +1,2 @@
+*.sh text eol=lf
+hack/kind.env text eol=lf

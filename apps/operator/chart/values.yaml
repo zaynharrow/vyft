@@ -1,0 +1,96 @@
+image:
+  repository: ghcr.io/zaynharrow/vyft/operator
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+replicaCount: 1
+
+# Only the leader reconciles; every replica serves webhooks.
+leaderElection: true
+
+# debug, info or error.
+logLevel: info
+
+gateway:
+  # Gateway API Gateway that ServiceInstance domains attach to, as
+  # namespace/name or namespace/name/listener. Its listeners must allow routes
+  # from Environment namespaces, which are labelled
+  # app.kubernetes.io/managed-by=vyft-operator. Leave empty to run without
+  # domains.
+  ref: ""
+
+webhook:
+  # Serve the GitHub webhook receiver at /hooks/github.
+  enabled: true
+  port: 9000
+  # Expose the receiver through an HTTPRoute so GitHub can reach it.
+  route:
+    enabled: false
+    # Hostnames for the receiver, e.g. [hooks.example.com].
+    hostnames: []
+    # Gateway API parentRefs. Defaults to gateway.ref. The Gateway must allow
+    # routes from the release namespace.
+    parentRefs: []
+
+ui:
+  # The web UI and its API. Reach it with
+  # kubectl -n <namespace> port-forward svc/<release>-ui 8080:8080.
+  enabled: true
+  image:
+    repository: ghcr.io/zaynharrow/vyft/backend
+    # Defaults to the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicaCount: 1
+  auth:
+    username: admin
+    # Basic auth password. Empty keeps the built-in default (admin), which is
+    # only acceptable behind port-forward. Required when route.enabled.
+    password: ""
+  route:
+    # Expose the UI through an HTTPRoute.
+    enabled: false
+    # Hostnames for the UI, e.g. [vyft.example.com].
+    hostnames: []
+    # Gateway API parentRefs. Defaults to gateway.ref.
+    parentRefs: []
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+serviceAccount:
+  create: true
+  # Defaults to the release's full name.
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,167 @@
+{{- if .Values.ui.enabled }}
+{{- if and .Values.ui.route.enabled (not .Values.ui.auth.password) }}
+{{- fail "ui.route.enabled needs ui.auth.password so the UI is not exposed with the default login" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "vyft.ui.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vyft.ui.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vyft.ui.fullname" . }}
+  labels:
+    {{- include "vyft.ui.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [vyft.dev]
+    resources: [projects, environments, services, serviceinstances]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods, pods/log, events]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vyft.ui.fullname" . }}
+  labels:
+    {{- include "vyft.ui.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vyft.ui.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "vyft.ui.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.ui.auth.password }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "vyft.ui.fullname" . }}-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vyft.ui.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  password: {{ .Values.ui.auth.password | quote }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vyft.ui.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vyft.ui.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.ui.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "vyft.ui.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vyft.ui.selectorLabels" . | nindent 8 }}
+      {{- if .Values.ui.auth.password }}
+      annotations:
+        checksum/auth: {{ .Values.ui.auth.password | sha256sum }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "vyft.ui.fullname" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: ui
+          image: "{{ .Values.ui.image.repository }}:{{ .Values.ui.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.ui.image.pullPolicy }}
+          env:
+            - name: ADDR
+              value: ":8080"
+            - name: OPERATOR_NAMESPACE
+              value: {{ .Release.Namespace }}
+            - name: BASIC_AUTH_USER
+              value: {{ .Values.ui.auth.username | quote }}
+            {{- if .Values.ui.auth.password }}
+            - name: BASIC_AUTH_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vyft.ui.fullname" . }}-auth
+                  key: password
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            {{- toYaml .Values.ui.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "vyft.ui.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vyft.ui.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "vyft.ui.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- if .Values.ui.route.enabled }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "vyft.ui.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vyft.ui.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    {{- include "vyft.uiParentRefs" . | nindent 4 }}
+  {{- with .Values.ui.route.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - backendRefs:
+        - name: {{ include "vyft.ui.fullname" . }}
+          port: 8080
+{{- end }}
+{{- end }}

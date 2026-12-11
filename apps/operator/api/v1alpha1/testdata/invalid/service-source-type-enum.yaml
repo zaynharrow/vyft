@@ -1,0 +1,13 @@
+# error: Unsupported value: "gitlab"
+apiVersion: vyft.dev/v1alpha1
+kind: Service
+metadata:
+  name: acme-gitlab
+spec:
+  project: acme
+  source:
+    type: gitlab
+    config:
+      repo: acme/api
+      image: ghcr.io/acme/api
+  port: 8080

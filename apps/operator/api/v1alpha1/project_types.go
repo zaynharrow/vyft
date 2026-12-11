@@ -1,0 +1,73 @@
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// ProjectSpec is the desired state of a Project.
+type ProjectSpec struct {
+	// DisplayName is the label shown in the UI. Defaults to metadata.name.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Variables are injected into every Service in every Environment of the
+	// project. Only plain values are supported.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:XValidation:rule="self.all(v, has(v.value))",message="project variables support only value; use valueFrom in Service or ServiceInstance env"
+	Variables []EnvVar `json:"variables,omitempty"`
+}
+
+// ProjectStatus is the observed state of a Project.
+type ProjectStatus struct {
+	// Environments lists the names of the Environments of this project.
+	// +optional
+	// +listType=set
+	Environments []string `json:"environments,omitempty"`
+
+	// Conditions: Ready, true once status.environments is current.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// ObservedGeneration is the metadata.generation the status was written for.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+}
+
+// Project groups Environments and Services.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster,categories=vyft
+// +kubebuilder:printcolumn:name="Display Name",type=string,JSONPath=`.spec.displayName`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit"
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 61",message="name must be at most 61 characters so environment names fit in 63"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'kube'",message="name 'kube' is reserved: its environments would collide with kube-system and other system namespaces"
+type Project struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// +optional
+	Spec ProjectSpec `json:"spec,omitempty"`
+
+	// +optional
+	Status ProjectStatus `json:"status,omitempty"`
+}
+
+// ProjectList contains a list of Project.
+// +kubebuilder:object:root=true
+type ProjectList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Project `json:"items"`
+}
+
+func init() {
+	register(&Project{}, &ProjectList{})
+}

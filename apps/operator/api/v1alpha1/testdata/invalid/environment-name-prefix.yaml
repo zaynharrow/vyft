@@ -1,0 +1,7 @@
+# error: name must start with the project name followed by '-'
+apiVersion: vyft.dev/v1alpha1
+kind: Environment
+metadata:
+  name: shop-staging
+spec:
+  project: acme

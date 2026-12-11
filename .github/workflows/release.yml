@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/operator/go.mod
+          cache: false
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm nx run-many -t lint -t build -t test --parallel=3
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        run: echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push backend image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/backend"
+          version="${GITHUB_REF_NAME#v}"
+          sha_tag="sha-${GITHUB_SHA::12}"
+
+          tags=(
+            "-t" "${image}:${version}"
+            "-t" "${image}:${GITHUB_REF_NAME}"
+            "-t" "${image}:${sha_tag}"
+          )
+
+          if [[ "${version}" != *-* ]]; then
+            tags+=("-t" "${image}:latest")
+          fi
+
+          docker build "${tags[@]}" -f apps/backend/Dockerfile .
+
+          docker push "${image}:${version}"
+          docker push "${image}:${GITHUB_REF_NAME}"
+          docker push "${image}:${sha_tag}"
+
+          if [[ "${version}" != *-* ]]; then
+            docker push "${image}:latest"
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  release-operator:
+    needs: [ci, release]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 20
+    permissions:
+      actions: write
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Log in to GHCR
+        run: |
+          echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push operator image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/operator"
+          version="${GITHUB_REF_NAME#v}"
+
+          tags=(
+            "-t" "${image}:${version}"
+            "-t" "${image}:sha-${GITHUB_SHA::12}"
+          )
+          if [[ "${version}" != *-* ]]; then
+            tags+=("-t" "${image}:latest")
+          fi
+
+          docker buildx create --use --name operator
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.version=${version}" \
+            "${tags[@]}" apps/operator
+
+      - name: Package and push chart
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          helm package apps/operator/chart --version "${version}" --app-version "${version}" --destination dist
+          helm push "dist/vyft-${version}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+
+      - name: Render install.yaml
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: vyft\n---\n'
+            helm template vyft "dist/vyft-${version}.tgz" --namespace vyft --include-crds \
+              --set image.repository="${repo}/operator" \
+              --set ui.image.repository="${repo}/backend"
+          } > dist/install.yaml
+
+      - name: Create GitHub release
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          flags=()
+          if [[ "${version}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "${GITHUB_REF_NAME}" dist/install.yaml --verify-tag --generate-notes "${flags[@]}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Releases made with GITHUB_TOKEN do not trigger workflows.
+      - name: Publish install.yaml to vyft.dev
+        run: gh workflow run pages.yml --ref main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

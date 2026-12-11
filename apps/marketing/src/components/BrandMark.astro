@@ -1,0 +1,19 @@
+---
+import { brand } from "@vyft/ui/brand";
+
+interface Props {
+  height?: number;
+}
+
+const { height = 20 } = Astro.props;
+---
+
+<svg
+  height={height}
+  viewBox={brand.viewBox}
+  fill="none"
+  xmlns="http://www.w3.org/2000/svg"
+  aria-hidden="true"
+>
+  <path d={brand.logoPath} fill="currentColor" />
+</svg>

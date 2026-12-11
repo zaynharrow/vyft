@@ -1,0 +1,255 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: environments.vyft.dev
+spec:
+  group: vyft.dev
+  names:
+    categories:
+    - vyft
+    kind: Environment
+    listKind: EnvironmentList
+    plural: environments
+    singular: environment
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.project
+      name: Project
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Environment is one copy of a Project, such as staging or production. Each
+          Environment gets a namespace with the same name.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: EnvironmentSpec is the desired state of an Environment.
+            properties:
+              displayName:
+                description: DisplayName is the label shown in the UI. Defaults to
+                  metadata.name.
+                maxLength: 63
+                type: string
+              project:
+                description: Project is the name of the owning Project.
+                maxLength: 61
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: project is immutable
+                  rule: self == oldSelf
+              variables:
+                description: |-
+                  Variables are injected into every Service in this Environment and
+                  override Project variables with the same name. Only plain values are
+                  supported.
+                items:
+                  description: |-
+                    EnvVar is an environment variable: a name plus exactly one of value or
+                    valueFrom.
+                  properties:
+                    name:
+                      description: Name of the variable.
+                      maxLength: 256
+                      pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                      type: string
+                    value:
+                      description: Value is a plain value.
+                      maxLength: 32768
+                      type: string
+                    valueFrom:
+                      description: ValueFrom reads the value from another Service
+                        or a Secret.
+                      properties:
+                        secretRef:
+                          description: SecretRef reads a key of a Secret in the Environment's
+                            namespace.
+                          properties:
+                            key:
+                              description: Key within the Secret.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            name:
+                              description: Name of the Secret.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                        serviceRef:
+                          description: |-
+                            ServiceRef reads an output of another Service's instance in the same
+                            Environment.
+                          properties:
+                            name:
+                              description: Name of the Service.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            output:
+                              description: Output to read.
+                              enum:
+                              - host
+                              - port
+                              - internalUrl
+                              - url
+                              type: string
+                          required:
+                          - name
+                          - output
+                          type: object
+                      type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of serviceRef or secretRef must be set
+                        rule: has(self.serviceRef) != has(self.secretRef)
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: exactly one of value or valueFrom must be set
+                    rule: has(self.value) != has(self.valueFrom)
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: environment variables support only value; use valueFrom
+                    in Service or ServiceInstance env
+                  rule: self.all(v, has(v.value))
+            required:
+            - project
+            type: object
+          status:
+            description: EnvironmentStatus is the observed state of an Environment.
+            properties:
+              conditions:
+                description: |-
+                  Conditions: Ready, true once the namespace and variables Secret are in
+                  place; reasons ProjectNotFound, NamespaceConflict, NamespaceTerminating,
+                  Terminating.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              namespace:
+                description: Namespace holding this Environment's ServiceInstances.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the status
+                  was written for.
+                format: int64
+                type: integer
+              phase:
+                description: |-
+                  Phase is Pending until the namespace exists, Active after, and
+                  Terminating while the namespace is deleted.
+                enum:
+                - Pending
+                - Active
+                - Terminating
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: name must be lowercase letters, digits and '-', start with a letter
+            and end with a letter or digit
+          rule: self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+        - message: name must start with the project name followed by '-'
+          rule: self.metadata.name.startsWith(self.spec.project + '-')
+        - message: name must be at most 63 characters
+          rule: size(self.metadata.name) <= 63
+    served: true
+    storage: true
+    subresources:
+      status: {}

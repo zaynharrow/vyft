@@ -1,0 +1,391 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: services.vyft.dev
+spec:
+  group: vyft.dev
+  names:
+    categories:
+    - vyft
+    kind: Service
+    listKind: ServiceList
+    plural: services
+    singular: service
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.project
+      name: Project
+      type: string
+    - jsonPath: .spec.source.config.image
+      name: Image
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Service is an app defined once per Project. It gets one ServiceInstance in
+          every Environment of the project.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ServiceSpec is the desired state of a Service.
+            properties:
+              displayName:
+                description: DisplayName is the label shown in the UI. Defaults to
+                  metadata.name.
+                maxLength: 63
+                type: string
+              env:
+                description: Env are the default variables of every instance.
+                items:
+                  description: |-
+                    EnvVar is an environment variable: a name plus exactly one of value or
+                    valueFrom.
+                  properties:
+                    name:
+                      description: Name of the variable.
+                      maxLength: 256
+                      pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                      type: string
+                    value:
+                      description: Value is a plain value.
+                      maxLength: 32768
+                      type: string
+                    valueFrom:
+                      description: ValueFrom reads the value from another Service
+                        or a Secret.
+                      properties:
+                        secretRef:
+                          description: SecretRef reads a key of a Secret in the Environment's
+                            namespace.
+                          properties:
+                            key:
+                              description: Key within the Secret.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            name:
+                              description: Name of the Secret.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                        serviceRef:
+                          description: |-
+                            ServiceRef reads an output of another Service's instance in the same
+                            Environment.
+                          properties:
+                            name:
+                              description: Name of the Service.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            output:
+                              description: Output to read.
+                              enum:
+                              - host
+                              - port
+                              - internalUrl
+                              - url
+                              type: string
+                          required:
+                          - name
+                          - output
+                          type: object
+                      type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of serviceRef or secretRef must be set
+                        rule: has(self.serviceRef) != has(self.secretRef)
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: exactly one of value or valueFrom must be set
+                    rule: has(self.value) != has(self.valueFrom)
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              healthCheck:
+                description: HealthCheck configures HTTP probes. Without it, no probes
+                  are set.
+                properties:
+                  path:
+                    description: Path to probe.
+                    maxLength: 1024
+                    pattern: ^/
+                    type: string
+                  port:
+                    description: Port to probe. Defaults to the Service's port.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                required:
+                - path
+                type: object
+              port:
+                description: Port the container listens on.
+                format: int32
+                maximum: 65535
+                minimum: 1
+                type: integer
+              project:
+                description: Project is the name of the owning Project.
+                maxLength: 61
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: project is immutable
+                  rule: self == oldSelf
+              replicas:
+                default: 1
+                description: Replicas is the default replica count of every instance.
+                format: int32
+                minimum: 0
+                type: integer
+              resources:
+                description: Resources are the default resources of every instance.
+                properties:
+                  cpu:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: CPU per replica, e.g. 250m.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  memory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Memory per replica, e.g. 256Mi.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                type: object
+              source:
+                description: Source is where the Service's image comes from.
+                properties:
+                  config:
+                    description: Config for the source type.
+                    properties:
+                      image:
+                        description: |-
+                          Image is the image repository without tag or digest, including the
+                          registry host, e.g. ghcr.io/acme/api.
+                        maxLength: 255
+                        pattern: ^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$
+                        type: string
+                      pullSecretName:
+                        description: |-
+                          PullSecretName is a kubernetes.io/dockerconfigjson Secret in the
+                          operator's namespace. The operator uses it to resolve tags and copies it
+                          into each Environment's namespace for pulling.
+                        maxLength: 253
+                        type: string
+                      repo:
+                        description: |-
+                          Repo is the GitHub repository as owner/name. Webhooks from this repo
+                          belong to the Service.
+                        maxLength: 140
+                        pattern: ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$
+                        type: string
+                      tag:
+                        default: latest
+                        description: Tag is the default tag instances track.
+                        maxLength: 128
+                        pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*$
+                        type: string
+                    required:
+                    - image
+                    - repo
+                    type: object
+                  trigger:
+                    description: |-
+                      Trigger redeploys tracking instances when a new image is ready. Without
+                      a trigger, instances deploy only when created or changed.
+                    properties:
+                      config:
+                        description: Config for the trigger type.
+                        properties:
+                          events:
+                            default:
+                            - registry_package
+                            description: Events that trigger a deploy.
+                            items:
+                              description: WebhookEvent is a GitHub webhook event
+                                that triggers a deploy.
+                              enum:
+                              - registry_package
+                              - workflow_run
+                              type: string
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-type: set
+                          secretRef:
+                            description: |-
+                              SecretRef is the webhook secret, a key of a Secret in the operator's
+                              namespace.
+                            properties:
+                              key:
+                                description: Key within the Secret.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                              name:
+                                description: Name of the Secret.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
+                            - name
+                            type: object
+                        required:
+                        - secretRef
+                        type: object
+                      type:
+                        description: Type of trigger. Only githubWebhook is supported
+                          in v1alpha1.
+                        enum:
+                        - githubWebhook
+                        type: string
+                    required:
+                    - config
+                    - type
+                    type: object
+                  type:
+                    description: Type of source. Only github is supported in v1alpha1.
+                    enum:
+                    - github
+                    type: string
+                required:
+                - config
+                - type
+                type: object
+            required:
+            - port
+            - project
+            - source
+            type: object
+          status:
+            description: ServiceStatus is the observed state of a Service.
+            properties:
+              conditions:
+                description: 'Conditions: Ready; reason ProjectNotFound when the Project
+                  is missing.'
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              instances:
+                description: Instances lists the Environments that hold an instance
+                  of this Service.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the status
+                  was written for.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: name must be lowercase letters, digits and '-', start with a letter
+            and end with a letter or digit
+          rule: self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+        - message: name must start with the project name followed by '-'
+          rule: self.metadata.name.startsWith(self.spec.project + '-')
+        - message: name must be at most 63 characters
+          rule: size(self.metadata.name) <= 63
+    served: true
+    storage: true
+    subresources:
+      status: {}

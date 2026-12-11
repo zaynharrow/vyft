@@ -1,0 +1,526 @@
+package controller_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/random"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+)
+
+func TestServiceCreatesInstances(t *testing.T) {
+	newProject(t, "fan", "fan-staging", "fan-production")
+	pushImage(t, "fan/api")
+	svc := newService(t, "fan-api", "fan", "fan/api", "main")
+
+	eventually(t, func() error {
+		for _, ns := range []string{"fan-staging", "fan-production"} {
+			si, err := getInstance(ns, "fan-api")
+			if err != nil {
+				return err
+			}
+			if si.Spec.Release.Type != v1alpha1.ReleaseTrack || !metav1.IsControlledBy(si, svc) {
+				return fmt.Errorf("instance in %s: release %v, owners %v", ns, si.Spec.Release, si.OwnerReferences)
+			}
+		}
+		return serviceInstances("fan-api", "fan-production", "fan-staging")()
+	})
+
+	t.Run("never overwrites an instance", func(t *testing.T) {
+		si, err := getInstance("fan-production", "fan-api")
+		if err != nil {
+			t.Fatal(err)
+		}
+		patch := client.MergeFrom(si.DeepCopy())
+		si.Spec.Replicas = ptr.To[int32](3)
+		if err := k8s.Patch(t.Context(), si, patch); err != nil {
+			t.Fatal(err)
+		}
+		touch(t, svc)
+		eventually(t, deploymentReplicas("fan-production", "fan-api", 3))
+	})
+
+	t.Run("new environments get an instance", func(t *testing.T) {
+		newEnvironment(t, "fan-dev", "fan")
+		eventually(t, serviceInstances("fan-api", "fan-dev", "fan-production", "fan-staging"))
+	})
+}
+
+func TestInstanceDeploysTrackedTag(t *testing.T) {
+	newProject(t, "trk", "trk-staging")
+	digest := pushImage(t, "trk/api")
+	svc := newService(t, "trk-api", "trk", "trk/api", "main", func(s *v1alpha1.Service) {
+		s.Spec.HealthCheck = &v1alpha1.HealthCheck{Path: "/healthz"}
+		s.Spec.Resources = &v1alpha1.Resources{CPU: ptr.To(resource.MustParse("250m"))}
+		s.Spec.Env = []v1alpha1.EnvVar{
+			{Name: "MODE", Value: ptr.To("service")},
+			{Name: "TOKEN", ValueFrom: &v1alpha1.EnvVarSource{SecretRef: &v1alpha1.SecretKeyRef{Name: "token", Key: "value"}}},
+		}
+	})
+	image := fmt.Sprintf("%s/trk/api:main@%s", registryHost, digest)
+
+	eventually(t, instanceStatus("trk-staging", "trk-api", func(si *v1alpha1.ServiceInstance) error {
+		if si.Status.Digest != digest || si.Status.Image != image {
+			return fmt.Errorf("digest %q image %q, want %q", si.Status.Digest, si.Status.Image, image)
+		}
+		if !meta.IsStatusConditionTrue(si.Status.Conditions, v1alpha1.ConditionSourceReady) {
+			return errors.New("SourceReady not true")
+		}
+		if si.Status.Phase != v1alpha1.PhaseDeploying {
+			return fmt.Errorf("phase = %s, want Deploying", si.Status.Phase)
+		}
+		return nil
+	}))
+
+	t.Run("deployment", func(t *testing.T) {
+		d := getDeployment(t, "trk-staging", "trk-api")
+		c := d.Spec.Template.Spec.Containers[0]
+		if c.Image != image {
+			t.Errorf("image = %s", c.Image)
+		}
+		if *d.Spec.Replicas != 1 {
+			t.Errorf("replicas = %d", *d.Spec.Replicas)
+		}
+		if c.ReadinessProbe == nil || c.ReadinessProbe.HTTPGet.Path != "/healthz" || c.ReadinessProbe.HTTPGet.Port.IntVal != 8080 {
+			t.Errorf("readiness probe = %+v", c.ReadinessProbe)
+		}
+		if cpu := c.Resources.Limits[corev1.ResourceCPU]; cpu.String() != "250m" {
+			t.Errorf("cpu limit = %s", cpu.String())
+		}
+		if len(c.EnvFrom) != 1 || c.EnvFrom[0].SecretRef.Name != v1alpha1.EnvironmentVariablesSecret {
+			t.Errorf("envFrom = %+v", c.EnvFrom)
+		}
+		if len(c.Env) != 2 || c.Env[0].Value != "service" || c.Env[1].ValueFrom.SecretKeyRef.Name != "token" {
+			t.Errorf("env = %+v", c.Env)
+		}
+		if !metav1.IsControlledBy(d, mustInstance(t, "trk-staging", "trk-api")) {
+			t.Errorf("deployment not owned by instance: %v", d.OwnerReferences)
+		}
+	})
+
+	t.Run("internal service and outputs", func(t *testing.T) {
+		var s corev1.Service
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "trk-staging", Name: "trk-api"}, &s); err != nil {
+			t.Fatal(err)
+		}
+		if s.Spec.Ports[0].Port != 8080 || s.Spec.Selector[v1alpha1.LabelService] != "trk-api" {
+			t.Errorf("service spec = %+v", s.Spec)
+		}
+		out := mustInstance(t, "trk-staging", "trk-api").Status.Outputs
+		if out == nil || out.InternalURL != "http://trk-api.trk-staging.svc:8080" {
+			t.Errorf("outputs = %+v", out)
+		}
+	})
+
+	t.Run("instance env overrides service env", func(t *testing.T) {
+		si := mustInstance(t, "trk-staging", "trk-api")
+		patch := client.MergeFrom(si.DeepCopy())
+		si.Spec.Env = []v1alpha1.EnvVar{{Name: "MODE", Value: ptr.To("instance")}}
+		if err := k8s.Patch(t.Context(), si, patch); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, func() error {
+			var d appsv1.Deployment
+			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "trk-staging", Name: "trk-api"}, &d); err != nil {
+				return err
+			}
+			env := d.Spec.Template.Spec.Containers[0].Env
+			if len(env) != 2 || env[0].Name != "MODE" || env[0].Value != "instance" {
+				return fmt.Errorf("env = %+v", env)
+			}
+			return nil
+		})
+	})
+
+	t.Run("running once the deployment is available", func(t *testing.T) {
+		markAvailable(t, "trk-staging", "trk-api")
+		eventually(t, instanceStatus("trk-staging", "trk-api", func(si *v1alpha1.ServiceInstance) error {
+			if si.Status.Phase != v1alpha1.PhaseRunning || si.Status.ReadyReplicas != 1 {
+				return fmt.Errorf("phase %s, ready %d", si.Status.Phase, si.Status.ReadyReplicas)
+			}
+			return readyIs(si.Status.Conditions, metav1.ConditionTrue, v1alpha1.ReasonAvailable)
+		}))
+	})
+
+	t.Run("webhook annotation resolves the tag again", func(t *testing.T) {
+		newDigest := pushImage(t, "trk/api")
+		si := mustInstance(t, "trk-staging", "trk-api")
+		patch := client.MergeFrom(si.DeepCopy())
+		si.Annotations = map[string]string{v1alpha1.AnnotationResolveRequested: "delivery-1"}
+		if err := k8s.Patch(t.Context(), si, patch); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, instanceStatus("trk-staging", "trk-api", func(si *v1alpha1.ServiceInstance) error {
+			if si.Status.Digest != newDigest || si.Status.LastResolvedRequest != "delivery-1" {
+				return fmt.Errorf("digest %s, last request %q", si.Status.Digest, si.Status.LastResolvedRequest)
+			}
+			return nil
+		}))
+		eventually(t, deploymentImage("trk-staging", "trk-api", fmt.Sprintf("%s/trk/api:main@%s", registryHost, newDigest)))
+	})
+
+	_ = svc
+}
+
+func TestPinRunsExactDigest(t *testing.T) {
+	newProject(t, "pin", "pin-staging", "pin-production")
+	pushImage(t, "pin/api")
+	newService(t, "pin-api", "pin", "pin/api", "main")
+
+	var staging string
+	eventually(t, instanceStatus("pin-staging", "pin-api", func(si *v1alpha1.ServiceInstance) error {
+		staging = si.Status.Digest
+		if staging == "" {
+			return errors.New("staging not resolved")
+		}
+		return nil
+	}))
+	eventually(t, func() error { _, err := getInstance("pin-production", "pin-api"); return err })
+
+	// Promote: pin production to the digest staging runs, then move main.
+	si := mustInstance(t, "pin-production", "pin-api")
+	patch := client.MergeFrom(si.DeepCopy())
+	si.Spec.Release = v1alpha1.Release{Type: v1alpha1.ReleasePin, Config: &v1alpha1.ReleaseConfig{Digest: staging}}
+	if err := k8s.Patch(t.Context(), si, patch); err != nil {
+		t.Fatal(err)
+	}
+	pushImage(t, "pin/api")
+
+	eventually(t, deploymentImage("pin-production", "pin-api", fmt.Sprintf("%s/pin/api@%s", registryHost, staging)))
+
+	// A webhook for the moved tag leaves the pinned instance alone.
+	si = mustInstance(t, "pin-production", "pin-api")
+	patch = client.MergeFrom(si.DeepCopy())
+	si.Annotations = map[string]string{v1alpha1.AnnotationResolveRequested: "delivery-2"}
+	if err := k8s.Patch(t.Context(), si, patch); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, instanceStatus("pin-production", "pin-api", func(si *v1alpha1.ServiceInstance) error {
+		if si.Status.ObservedGeneration != si.Generation {
+			return errors.New("not reconciled yet")
+		}
+		if si.Status.Digest != staging {
+			return fmt.Errorf("digest = %s, want %s", si.Status.Digest, staging)
+		}
+		return nil
+	}))
+}
+
+func TestServiceRefWaitsForDependency(t *testing.T) {
+	newProject(t, "dep", "dep-staging")
+	pushImage(t, "dep/web")
+	pushImage(t, "dep/cache")
+	newService(t, "dep-web", "dep", "dep/web", "main", func(s *v1alpha1.Service) {
+		s.Spec.Env = []v1alpha1.EnvVar{{Name: "CACHE_URL", ValueFrom: &v1alpha1.EnvVarSource{
+			ServiceRef: &v1alpha1.ServiceRef{Name: "dep-cache", Output: v1alpha1.OutputInternalURL},
+		}}}
+	})
+
+	eventually(t, instanceStatus("dep-staging", "dep-web", func(si *v1alpha1.ServiceInstance) error {
+		if si.Status.Phase != v1alpha1.PhasePending {
+			return fmt.Errorf("phase = %s", si.Status.Phase)
+		}
+		return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
+	}))
+
+	newService(t, "dep-cache", "dep", "dep/cache", "main", func(s *v1alpha1.Service) { s.Spec.Port = 6379 })
+	eventually(t, func() error {
+		var d appsv1.Deployment
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "dep-staging", Name: "dep-web"}, &d); err != nil {
+			return err
+		}
+		env := d.Spec.Template.Spec.Containers[0].Env
+		if len(env) != 1 || env[0].Value != "http://dep-cache.dep-staging.svc:6379" {
+			return fmt.Errorf("env = %+v", env)
+		}
+		return nil
+	})
+}
+
+func TestDomainsCreateHTTPRoute(t *testing.T) {
+	newProject(t, "dom", "dom-production")
+	pushImage(t, "dom/api")
+	newService(t, "dom-api", "dom", "dom/api", "main")
+	eventually(t, func() error { _, err := getInstance("dom-production", "dom-api"); return err })
+
+	si := mustInstance(t, "dom-production", "dom-api")
+	patch := client.MergeFrom(si.DeepCopy())
+	si.Spec.Domains = []string{"api.dom.test"}
+	if err := k8s.Patch(t.Context(), si, patch); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Namespace: "dom-production", Name: "dom-api"}
+	var route gatewayv1.HTTPRoute
+	eventually(t, func() error {
+		if err := k8s.Get(t.Context(), key, &route); err != nil {
+			return err
+		}
+		parent := route.Spec.ParentRefs[0]
+		if parent.Name != "public" || ptr.Deref(parent.Namespace, "") != "gateway-system" {
+			return fmt.Errorf("parentRefs = %+v", route.Spec.ParentRefs)
+		}
+		if len(route.Spec.Hostnames) != 1 || route.Spec.Hostnames[0] != "api.dom.test" {
+			return fmt.Errorf("hostnames = %v", route.Spec.Hostnames)
+		}
+		backend := route.Spec.Rules[0].BackendRefs[0]
+		if backend.Name != "dom-api" || ptr.Deref(backend.Port, 0) != 8080 {
+			return fmt.Errorf("backendRefs = %+v", route.Spec.Rules[0].BackendRefs)
+		}
+		return nil
+	})
+
+	t.Run("https url from the matching listener", func(t *testing.T) {
+		eventually(t, instanceStatus("dom-production", "dom-api", func(si *v1alpha1.ServiceInstance) error {
+			if si.Status.URL != "https://api.dom.test" {
+				return fmt.Errorf("url = %q", si.Status.URL)
+			}
+			return nil
+		}))
+	})
+
+	t.Run("rejected route is reported", func(t *testing.T) {
+		route.Status.Parents = []gatewayv1.RouteParentStatus{{
+			ParentRef:      gatewayv1.ParentReference{Namespace: ptr.To(gatewayv1.Namespace("gateway-system")), Name: "public"},
+			ControllerName: "example.com/gateway",
+			Conditions: []metav1.Condition{{
+				Type: string(gatewayv1.RouteConditionAccepted), Status: metav1.ConditionFalse,
+				Reason: "NotAllowedByListeners", Message: "namespace not allowed",
+				LastTransitionTime: metav1.Now(), ObservedGeneration: route.Generation,
+			}},
+		}}
+		if err := k8s.Status().Update(t.Context(), &route); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, instanceStatus("dom-production", "dom-api", func(si *v1alpha1.ServiceInstance) error {
+			return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonRouteNotAccepted)
+		}))
+	})
+
+	t.Run("removing domains removes the route", func(t *testing.T) {
+		si := mustInstance(t, "dom-production", "dom-api")
+		patch := client.MergeFrom(si.DeepCopy())
+		si.Spec.Domains = nil
+		if err := k8s.Patch(t.Context(), si, patch); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, gone(&gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}))
+	})
+}
+
+func TestResolveFailures(t *testing.T) {
+	newProject(t, "bad", "bad-staging")
+
+	t.Run("missing tag fails", func(t *testing.T) {
+		newService(t, "bad-api", "bad", "bad/api", "nope")
+		eventually(t, instanceStatus("bad-staging", "bad-api", func(si *v1alpha1.ServiceInstance) error {
+			if si.Status.Phase != v1alpha1.PhaseFailed {
+				return fmt.Errorf("phase = %s", si.Status.Phase)
+			}
+			return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonResolveFailed)
+		}))
+	})
+
+	t.Run("missing pull secret waits", func(t *testing.T) {
+		pushImage(t, "bad/web")
+		newService(t, "bad-web", "bad", "bad/web", "main", func(s *v1alpha1.Service) {
+			s.Spec.Source.Config.PullSecretName = "missing"
+		})
+		eventually(t, instanceStatus("bad-staging", "bad-web", func(si *v1alpha1.ServiceInstance) error {
+			if si.Status.Phase != v1alpha1.PhasePending {
+				return fmt.Errorf("phase = %s", si.Status.Phase)
+			}
+			return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPullSecretNotFound)
+		}))
+	})
+}
+
+// pushImage pushes a new random image to repo:main and returns its digest.
+func pushImage(t *testing.T, repo string) string {
+	t.Helper()
+	img, err := random.Image(64, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := name.NewTag(fmt.Sprintf("%s/%s:main", registryHost, repo), name.Insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(ref, img); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := img.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest.String()
+}
+
+func newProject(t *testing.T, project string, environments ...string) {
+	t.Helper()
+	create(t, &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: project}})
+	for _, env := range environments {
+		newEnvironment(t, env, project)
+	}
+}
+
+func newEnvironment(t *testing.T, name, project string) {
+	t.Helper()
+	env := &v1alpha1.Environment{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1alpha1.EnvironmentSpec{Project: project},
+	}
+	create(t, env)
+	eventually(t, envReady(env, metav1.ConditionTrue, v1alpha1.ReasonReconciled))
+}
+
+func newService(t *testing.T, svcName, project, repo, tag string, edits ...func(*v1alpha1.Service)) *v1alpha1.Service {
+	t.Helper()
+	svc := &v1alpha1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: svcName},
+		Spec: v1alpha1.ServiceSpec{
+			Project: project,
+			Source: v1alpha1.Source{
+				Type: v1alpha1.SourceGitHub,
+				Config: v1alpha1.SourceConfig{
+					Repo:  "acme/" + svcName,
+					Image: registryHost + "/" + repo,
+					Tag:   tag,
+				},
+			},
+			Port: 8080,
+		},
+	}
+	for _, edit := range edits {
+		edit(svc)
+	}
+	create(t, svc)
+	return svc
+}
+
+// touch bumps an annotation so the object's watchers reconcile.
+func touch(t *testing.T, obj client.Object) {
+	t.Helper()
+	patch := []byte(fmt.Sprintf(`{"metadata":{"annotations":{"test/touched":"%d"}}}`, metav1.Now().UnixNano()))
+	if err := k8s.Patch(t.Context(), obj, client.RawPatch("application/merge-patch+json", patch)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func getInstance(namespace, name string) (*v1alpha1.ServiceInstance, error) {
+	var si v1alpha1.ServiceInstance
+	err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &si)
+	return &si, err
+}
+
+func mustInstance(t *testing.T, namespace, name string) *v1alpha1.ServiceInstance {
+	t.Helper()
+	si, err := getInstance(namespace, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return si
+}
+
+func instanceStatus(namespace, name string, check func(*v1alpha1.ServiceInstance) error) func() error {
+	return func() error {
+		si, err := getInstance(namespace, name)
+		if err != nil {
+			return err
+		}
+		return check(si)
+	}
+}
+
+func serviceInstances(name string, want ...string) func() error {
+	return func() error {
+		var svc v1alpha1.Service
+		if err := k8s.Get(context.Background(), client.ObjectKey{Name: name}, &svc); err != nil {
+			return err
+		}
+		if !slices.Equal(svc.Status.Instances, want) {
+			return fmt.Errorf("instances = %v, want %v", svc.Status.Instances, want)
+		}
+		return readyIs(svc.Status.Conditions, metav1.ConditionTrue, v1alpha1.ReasonReconciled)
+	}
+}
+
+func getDeployment(t *testing.T, namespace, name string) *appsv1.Deployment {
+	t.Helper()
+	var d appsv1.Deployment
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &d); err != nil {
+		t.Fatal(err)
+	}
+	return &d
+}
+
+func deploymentImage(namespace, name, want string) func() error {
+	return func() error {
+		var d appsv1.Deployment
+		if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &d); err != nil {
+			return err
+		}
+		if got := d.Spec.Template.Spec.Containers[0].Image; got != want {
+			return fmt.Errorf("image = %s, want %s", got, want)
+		}
+		return nil
+	}
+}
+
+func deploymentReplicas(namespace, name string, want int32) func() error {
+	return func() error {
+		var d appsv1.Deployment
+		if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &d); err != nil {
+			return err
+		}
+		if got := ptr.Deref(d.Spec.Replicas, 0); got != want {
+			return fmt.Errorf("replicas = %d, want %d", got, want)
+		}
+		return nil
+	}
+}
+
+// markAvailable does the deployment controller's job, which envtest does not
+// run: it reports every replica as updated and available.
+func markAvailable(t *testing.T, namespace, name string) {
+	t.Helper()
+	eventually(t, func() error {
+		var d appsv1.Deployment
+		if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &d); err != nil {
+			return err
+		}
+		n := ptr.Deref(d.Spec.Replicas, 1)
+		d.Status = appsv1.DeploymentStatus{
+			ObservedGeneration: d.Generation,
+			Replicas:           n,
+			UpdatedReplicas:    n,
+			ReadyReplicas:      n,
+			AvailableReplicas:  n,
+			Conditions: []appsv1.DeploymentCondition{{
+				Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue, Reason: "MinimumReplicasAvailable",
+			}},
+		}
+		err := k8s.Status().Update(context.Background(), &d)
+		if apierrors.IsConflict(err) {
+			return err
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	})
+}

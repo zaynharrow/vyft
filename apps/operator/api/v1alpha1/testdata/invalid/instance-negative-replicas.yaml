@@ -1,0 +1,11 @@
+# error: spec.replicas: Invalid value
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: acme-a7
+  namespace: acme-staging
+spec:
+  service: acme-a7
+  release:
+    type: track
+  replicas: -1

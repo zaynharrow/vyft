@@ -1,0 +1,18 @@
+# error: Unsupported value: "push"
+apiVersion: vyft.dev/v1alpha1
+kind: Service
+metadata:
+  name: acme-push
+spec:
+  project: acme
+  source:
+    type: github
+    config:
+      repo: acme/api
+      image: ghcr.io/acme/api
+    trigger:
+      type: githubWebhook
+      config:
+        events: [push]
+        secretRef: { name: github-webhook, key: secret }
+  port: 8080

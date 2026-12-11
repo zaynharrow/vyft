@@ -1,0 +1,13 @@
+# error: name must be at most 63 characters
+apiVersion: vyft.dev/v1alpha1
+kind: Service
+metadata:
+  name: acme-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+spec:
+  project: acme
+  source:
+    type: github
+    config:
+      repo: acme/api
+      image: ghcr.io/acme/api
+  port: 8080

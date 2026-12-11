@@ -1,0 +1,12 @@
+# error: spec.release.config.digest: Invalid value
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: acme-a4
+  namespace: acme-staging
+spec:
+  service: acme-a4
+  release:
+    type: pin
+    config:
+      digest: sha256:abc

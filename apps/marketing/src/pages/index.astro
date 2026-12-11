@@ -1,0 +1,58 @@
+---
+import "../styles/global.css";
+import HeroTop from "../components/HeroTop.astro";
+import BodyBlocksStory from "../components/bodies/BodyBlocksStory.astro";
+import AppThemeDock from "../components/AppThemeDock.astro";
+---
+
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="generator" content={Astro.generator} />
+		<meta name="theme-color" content="#126b6e" />
+		<meta
+			name="description"
+			content="Deploy web apps, APIs, workers, and caches from your own Dockerfiles. Wire services across environments and promote verified digests to production."
+		/>
+		<meta property="og:title" content="Vyft — Deploy multi-service apps from GitHub" />
+		<meta
+			property="og:description"
+			content="Deploy web apps, APIs, workers, and caches from your own Dockerfiles. Wire services across environments and promote verified digests to production."
+		/>
+		<meta property="og:type" content="website" />
+		<meta property="og:url" content="https://vyft.dev" />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:title" content="Vyft — Deploy multi-service apps from GitHub" />
+		<meta
+			name="twitter:description"
+			content="Deploy web apps, APIs, workers, and caches from GitHub Actions. Wire services once and promote verified image digests to production."
+		/>
+		<title>Vyft — Deploy multi-service apps from GitHub</title>
+	</head>
+	<body>
+		<div style="background: #f5f3ee; color: #121211;">
+			<HeroTop />
+			<main>
+				<BodyBlocksStory />
+			</main>
+		</div>
+		<AppThemeDock />
+	</body>
+</html>
+
+<script>
+  for (const link of document.querySelectorAll("[data-nav-target]")) {
+    if (!(link instanceof HTMLAnchorElement)) continue;
+    link.addEventListener("click", (event) => {
+      const section = link.dataset.navTarget;
+      if (!section) return;
+      const targetEl = document.querySelector(`[data-section="${section}"]`);
+      if (targetEl instanceof HTMLElement) {
+        event.preventDefault();
+        targetEl.scrollIntoView({ behavior: "smooth" });
+      }
+    });
+  }
+</script>

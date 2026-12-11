@@ -1,0 +1,145 @@
+import {
+  ActivityIcon,
+  PanelRightOpenIcon,
+  ScrollTextIcon,
+  SettingsIcon,
+  Trash2Icon,
+} from "lucide-react";
+import { useEffect, useRef } from "react";
+import { cn } from "@/lib/utils";
+
+export function NodeContextMenu({
+  x,
+  y,
+  onOpen,
+  onOpenTab,
+  onDelete,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  onOpen: () => void;
+  onOpenTab: (tab: "logs" | "events" | "settings") => void;
+  onDelete: () => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const firstItem = ref.current?.querySelector<HTMLButtonElement>(
+      '[role="menuitem"]',
+    );
+    firstItem?.focus();
+  }, []);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (e.target instanceof Node && !ref.current?.contains(e.target)) {
+        onClose();
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      const items = Array.from(
+        ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ??
+          [],
+      );
+      if (items.length === 0) return;
+      e.preventDefault();
+      const idx = items.findIndex((el) => el === document.activeElement);
+      const nextIdx =
+        e.key === "ArrowDown"
+          ? (idx + 1) % items.length
+          : (idx - 1 + items.length) % items.length;
+      items[nextIdx]?.focus();
+    };
+    document.addEventListener("mousedown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [onClose]);
+
+  const left = Math.max(8, Math.min(x, window.innerWidth - 204));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 224));
+
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      aria-label="Service actions"
+      style={{ left, top }}
+      className="fixed z-50 w-48 rounded-md border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95 duration-100"
+    >
+      <MenuItem onClick={onOpen} testId="service.node-menu.open">
+        <PanelRightOpenIcon className="size-3.5" />
+        Open
+      </MenuItem>
+      <MenuItem
+        onClick={() => onOpenTab("logs")}
+        testId="service.node-menu.logs"
+      >
+        <ScrollTextIcon className="size-3.5" />
+        Logs
+      </MenuItem>
+      <MenuItem
+        onClick={() => onOpenTab("events")}
+        testId="service.node-menu.events"
+      >
+        <ActivityIcon className="size-3.5" />
+        Events
+      </MenuItem>
+      <MenuItem
+        onClick={() => onOpenTab("settings")}
+        testId="service.node-menu.settings"
+      >
+        <SettingsIcon className="size-3.5" />
+        Settings
+      </MenuItem>
+      <div className="my-1 h-px bg-border" />
+      <MenuItem
+        onClick={onDelete}
+        variant="danger"
+        testId="service.node-menu.delete"
+      >
+        <Trash2Icon className="size-3.5" />
+        Delete
+      </MenuItem>
+    </div>
+  );
+}
+
+function MenuItem({
+  children,
+  onClick,
+  variant,
+  testId,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  variant?: "danger";
+  testId?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      data-testid={testId}
+      className={cn(
+        "flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none transition-colors hover:bg-accent focus-visible:bg-accent",
+        variant === "danger" &&
+          "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
+      )}
+    >
+      {children}
+    </button>
+  );
+}

@@ -1,0 +1,88 @@
+apiVersion: vyft.dev/v1alpha1
+kind: Project
+metadata:
+  name: acme
+spec:
+  displayName: Acme Web Shop
+  variables:
+    - name: LOG_LEVEL
+      value: info
+---
+apiVersion: vyft.dev/v1alpha1
+kind: Environment
+metadata:
+  name: acme-staging
+spec:
+  project: acme
+  displayName: Staging
+---
+apiVersion: vyft.dev/v1alpha1
+kind: Environment
+metadata:
+  name: acme-production
+spec:
+  project: acme
+  displayName: Production
+  variables:
+    - name: LOG_LEVEL
+      value: warn
+---
+apiVersion: vyft.dev/v1alpha1
+kind: Service
+metadata:
+  name: acme-api
+spec:
+  project: acme
+  displayName: API
+  source:
+    type: github
+    config:
+      repo: acme/api
+      image: ghcr.io/acme/api
+      tag: main
+      pullSecretName: ghcr-pull
+    trigger:
+      type: githubWebhook
+      config:
+        events: [registry_package, workflow_run]
+        secretRef: { name: github-webhook, key: secret }
+  port: 8080
+  healthCheck:
+    path: /healthz
+  replicas: 1
+  resources:
+    cpu: 250m
+    memory: 256Mi
+  env:
+    - name: CACHE_URL
+      valueFrom:
+        serviceRef: { name: acme-redis, output: internalUrl }
+    - name: DATABASE_PASSWORD
+      valueFrom:
+        secretRef: { name: database, key: password }
+---
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: acme-api
+  namespace: acme-staging
+spec:
+  service: acme-api
+  release:
+    type: track
+    config:
+      tag: main
+---
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: acme-api
+  namespace: acme-production
+spec:
+  service: acme-api
+  release:
+    type: pin
+    config:
+      digest: sha256:4f1c2b3a4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8
+  replicas: 3
+  domains: [api.acme.com]

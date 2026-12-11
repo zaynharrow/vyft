@@ -1,0 +1,22 @@
+apiVersion: vyft.dev/v1alpha1
+kind: Service
+metadata:
+  name: acme-web
+spec:
+  project: acme
+  source:
+    type: github
+    config:
+      repo: acme/web
+      image: ghcr.io/acme/web
+  port: 3000
+---
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: acme-web
+  namespace: acme-staging
+spec:
+  service: acme-web
+  release:
+    type: track

@@ -1,0 +1,10 @@
+# error: digest is required when release type is pin
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: acme-a2
+  namespace: acme-staging
+spec:
+  service: acme-a2
+  release:
+    type: pin

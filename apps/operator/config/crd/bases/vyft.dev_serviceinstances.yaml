@@ -1,0 +1,357 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: serviceinstances.vyft.dev
+spec:
+  group: vyft.dev
+  names:
+    categories:
+    - vyft
+    kind: ServiceInstance
+    listKind: ServiceInstanceList
+    plural: serviceinstances
+    shortNames:
+    - si
+    singular: serviceinstance
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.release.type
+      name: Release
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.url
+      name: URL
+      type: string
+    - jsonPath: .status.digest
+      name: Digest
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ServiceInstance is a Service running in one Environment. It lives in the
+          Environment's namespace and holds what differs there.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ServiceInstanceSpec is the desired state of a ServiceInstance.
+            properties:
+              domains:
+                description: |-
+                  Domains served by this instance through an HTTPRoute on the operator's
+                  Gateway.
+                items:
+                  maxLength: 253
+                  pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                  type: string
+                maxItems: 10
+                type: array
+                x-kubernetes-list-type: set
+              env:
+                description: Env overrides Service variables with the same name.
+                items:
+                  description: |-
+                    EnvVar is an environment variable: a name plus exactly one of value or
+                    valueFrom.
+                  properties:
+                    name:
+                      description: Name of the variable.
+                      maxLength: 256
+                      pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                      type: string
+                    value:
+                      description: Value is a plain value.
+                      maxLength: 32768
+                      type: string
+                    valueFrom:
+                      description: ValueFrom reads the value from another Service
+                        or a Secret.
+                      properties:
+                        secretRef:
+                          description: SecretRef reads a key of a Secret in the Environment's
+                            namespace.
+                          properties:
+                            key:
+                              description: Key within the Secret.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            name:
+                              description: Name of the Secret.
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                        serviceRef:
+                          description: |-
+                            ServiceRef reads an output of another Service's instance in the same
+                            Environment.
+                          properties:
+                            name:
+                              description: Name of the Service.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            output:
+                              description: Output to read.
+                              enum:
+                              - host
+                              - port
+                              - internalUrl
+                              - url
+                              type: string
+                          required:
+                          - name
+                          - output
+                          type: object
+                      type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of serviceRef or secretRef must be set
+                        rule: has(self.serviceRef) != has(self.secretRef)
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: exactly one of value or valueFrom must be set
+                    rule: has(self.value) != has(self.valueFrom)
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              release:
+                description: Release says which image version to run.
+                properties:
+                  config:
+                    description: Config holds the tag to track or the digest to pin.
+                    properties:
+                      digest:
+                        description: Digest to run, e.g. sha256:4f1c....
+                        pattern: ^sha256:[a-f0-9]{64}$
+                        type: string
+                      tag:
+                        description: Tag to track. Defaults to the Service's tag.
+                        maxLength: 128
+                        pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*$
+                        type: string
+                    type: object
+                  type:
+                    description: |-
+                      Type is track, to follow a tag and redeploy on webhooks, or pin, to run
+                      one exact digest.
+                    enum:
+                    - track
+                    - pin
+                    type: string
+                required:
+                - type
+                type: object
+                x-kubernetes-validations:
+                - message: digest is not allowed when release type is track
+                  rule: self.type != 'track' || !has(self.config) || !has(self.config.digest)
+                - message: digest is required when release type is pin
+                  rule: self.type != 'pin' || (has(self.config) && has(self.config.digest))
+                - message: tag is not allowed when release type is pin
+                  rule: self.type != 'pin' || !has(self.config) || !has(self.config.tag)
+              replicas:
+                description: Replicas overrides the Service's replicas.
+                format: int32
+                minimum: 0
+                type: integer
+              resources:
+                description: Resources overrides the Service's resources.
+                properties:
+                  cpu:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: CPU per replica, e.g. 250m.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  memory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Memory per replica, e.g. 256Mi.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                type: object
+              service:
+                description: |-
+                  Service is the name of the Service this is an instance of. It must equal
+                  metadata.name.
+                maxLength: 63
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: service is immutable
+                  rule: self == oldSelf
+            required:
+            - release
+            - service
+            type: object
+          status:
+            description: ServiceInstanceStatus is the observed state of a ServiceInstance.
+            properties:
+              conditions:
+                description: |-
+                  Conditions: SourceReady (the image resolved), Available (the Deployment
+                  runs every replica of the current image) and Ready (both, plus
+                  dependencies and domains). See the README for reasons.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              digest:
+                description: Digest is the exact image running.
+                type: string
+              image:
+                description: |-
+                  Image is the full reference running: image:tag@digest for track
+                  releases and image@digest for pin releases.
+                type: string
+              lastDeployedAt:
+                description: LastDeployedAt is when the running image was last changed.
+                format: date-time
+                type: string
+              lastResolvedRequest:
+                description: |-
+                  LastResolvedRequest is the last vyft.dev/resolve-requested annotation
+                  value the controller acted on.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the status
+                  was written for.
+                format: int64
+                type: integer
+              outputs:
+                description: Outputs are values other Services can read through serviceRef.
+                properties:
+                  host:
+                    description: Host is the in-cluster DNS name.
+                    type: string
+                  internalUrl:
+                    description: InternalURL is http://host:port.
+                    type: string
+                  port:
+                    description: Port is the Service's port.
+                    format: int32
+                    type: integer
+                  url:
+                    description: |-
+                      URL is the public URL of the first domain, if any. It uses https when
+                      the Gateway listener serving that domain is HTTPS.
+                    type: string
+                type: object
+              phase:
+                description: |-
+                  Phase summarises the conditions: Pending while waiting on something,
+                  Deploying while rolling out, Running once available, Failed when it
+                  cannot proceed without a change.
+                enum:
+                - Pending
+                - Deploying
+                - Running
+                - Failed
+                type: string
+              readyReplicas:
+                description: ReadyReplicas is the number of ready pods.
+                format: int32
+                type: integer
+              url:
+                description: URL is the public URL, if any.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: name must equal spec.service
+          rule: self.metadata.name == self.spec.service
+    served: true
+    storage: true
+    subresources:
+      status: {}

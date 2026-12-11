@@ -1,0 +1,57 @@
+{{- $role := .Files.Get "files/clusterrole.yaml" | fromYaml }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vyft.fullname" . }}
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+# Generated from the operator's RBAC markers by `make chart`.
+rules:
+  {{- toYaml $role.rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vyft.fullname" . }}
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vyft.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "vyft.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Leader election, in the release namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "vyft.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "vyft.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "vyft.fullname" . }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "vyft.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}

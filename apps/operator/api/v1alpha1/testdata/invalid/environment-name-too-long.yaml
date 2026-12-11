@@ -1,0 +1,7 @@
+# error: name must be at most 63 characters
+apiVersion: vyft.dev/v1alpha1
+kind: Environment
+metadata:
+  name: acme-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+spec:
+  project: acme

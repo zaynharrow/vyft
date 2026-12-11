@@ -1,0 +1,7 @@
+# error: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
+apiVersion: vyft.dev/v1alpha1
+kind: Environment
+metadata:
+  name: acme_staging
+spec:
+  project: acme

@@ -1,0 +1,5 @@
+# error: name 'kube' is reserved: its environments would collide with kube-system and other system namespaces
+apiVersion: vyft.dev/v1alpha1
+kind: Project
+metadata:
+  name: kube

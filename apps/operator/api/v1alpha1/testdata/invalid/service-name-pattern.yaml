@@ -1,0 +1,13 @@
+# error: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
+apiVersion: vyft.dev/v1alpha1
+kind: Service
+metadata:
+  name: acme-api-
+spec:
+  project: acme
+  source:
+    type: github
+    config:
+      repo: acme/api
+      image: ghcr.io/acme/api
+  port: 8080

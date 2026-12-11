@@ -1,0 +1,14 @@
+node_modules/
+dist/
+!apps/backend/internal/web/dist/
+apps/backend/internal/web/dist/*
+!apps/backend/internal/web/dist/.gitkeep
+.astro/
+.nx/cache/
+.nx/workspace-data/
+*.tsbuildinfo
+.claude
+.vscode/
+.env*.local
+.kube/
+apps/operator/bin/

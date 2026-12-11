@@ -1,0 +1,13 @@
+# error: spec.port: Invalid value
+apiVersion: vyft.dev/v1alpha1
+kind: Service
+metadata:
+  name: acme-noport
+spec:
+  project: acme
+  source:
+    type: github
+    config:
+      repo: acme/api
+      image: ghcr.io/acme/api
+  port: 0

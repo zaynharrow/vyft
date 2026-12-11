@@ -1,0 +1,44 @@
+# Build and push an image to GHCR on every push to main.
+#
+# Copy to .github/workflows/build.yml in your app's repo. Pushing to GHCR
+# publishes a package linked to the repo, which sends a `registry_package`
+# webhook that Vyft uses to deploy. The `main` tag is what a Service with
+# `tag: main` tracks.
+name: build
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Image names on GHCR must be lowercase.
+      - id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v7
+        with:
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:main
+            ${{ steps.image.outputs.name }}:${{ github.sha }}
+          # Links the package to this repo, so its registry_package webhook
+          # is sent to the repo's webhooks.
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}

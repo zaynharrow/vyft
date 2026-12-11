@@ -1,0 +1,139 @@
+import { Cube, GearSix, Graph, Key, Package } from "@phosphor-icons/react";
+import { useEffect } from "react";
+import type * as React from "react";
+import { useLocation, useParams } from "react-router";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupLabel,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarRail,
+  useSidebar,
+} from "@/components/ui/sidebar";
+import { cn } from "@/lib/utils";
+
+export function AppSidebar({
+  className,
+  ...props
+}: React.ComponentProps<typeof Sidebar>) {
+  const { project, env } = useParams();
+  const { pathname } = useLocation();
+  const { setOpenMobile } = useSidebar();
+
+  useEffect(() => {
+    setOpenMobile(false);
+  }, [pathname, setOpenMobile]);
+
+  const base = `/projects/${project}`;
+  const envBase = env ? `${base}/environments/${env}` : base;
+
+  const projectNavItems = project
+    ? [
+        {
+          title: "Services",
+          url: `${envBase}/services`,
+          active: pathname === `${envBase}/services`,
+          icon: <Graph weight="regular" />,
+        },
+        {
+          title: "Variables",
+          url: `${envBase}/variables`,
+          active: pathname === `${envBase}/variables`,
+          icon: <Key weight="regular" />,
+        },
+      ]
+    : [];
+
+  return (
+    <Sidebar
+      variant="sidebar"
+      collapsible="icon"
+      className={cn(
+        "top-12 h-[calc(100svh-3rem)] border-r-0! [&_[data-sidebar=sidebar]]:bg-sidebar",
+        className,
+      )}
+      {...props}
+    >
+      <SidebarContent className="pt-0">
+        {project && projectNavItems.length > 0 && (
+          <SidebarGroup className="px-2 py-0">
+            <SidebarMenu className="gap-1">
+              {projectNavItems.map((item) => (
+                <SidebarMenuItem key={item.title}>
+                  <SidebarMenuButton
+                    tooltip={item.title}
+                    href={item.url}
+                    isActive={item.active}
+                    className={
+                      item.active
+                        ? "shadow-[0_1px_2px_rgba(18,19,22,0.07),0_0_0_1px_rgba(18,19,22,0.05)] dark:shadow-[0_0_0_1px_rgba(255,255,255,0.08)]"
+                        : "text-muted-foreground hover:text-foreground"
+                    }
+                  >
+                    {item.icon}
+                    <span>{item.title}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroup>
+        )}
+
+        {!project && (
+          <SidebarGroup className="px-1.5 py-1">
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  tooltip="Projects"
+                  href="/projects"
+                  isActive={pathname === "/" || pathname === "/projects"}
+                >
+                  <Cube weight="regular" />
+                  <span>Projects</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroup>
+        )}
+        {!project && (
+          <SidebarGroup className="px-1.5 py-1">
+            <SidebarGroupLabel>Manage</SidebarGroupLabel>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  tooltip="Registries"
+                  href="/registries"
+                  isActive={pathname === "/registries"}
+                >
+                  <Package weight="regular" />
+                  <span>Registries</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroup>
+        )}
+      </SidebarContent>
+      {project && (
+        <SidebarFooter className="px-2 pb-2">
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                tooltip="Settings"
+                href={`${base}/settings`}
+                isActive={pathname === `${base}/settings`}
+              >
+                <GearSix weight="regular" />
+                <span>Settings</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+      )}
+      <SidebarRail />
+    </Sidebar>
+  );
+}

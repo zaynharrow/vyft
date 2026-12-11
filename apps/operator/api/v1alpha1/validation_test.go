@@ -1,0 +1,307 @@
+package v1alpha1_test
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
+
+	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+)
+
+const (
+	crdDir    = "../../config/crd/bases"
+	sampleDir = "../../config/samples"
+)
+
+// Namespaces the fixtures' ServiceInstances live in. No controllers run in
+// these tests, so they are created up front.
+var fixtureNamespaces = []string{"acme-staging", "acme-production"}
+
+var k8s client.Client
+
+func TestMain(m *testing.M) {
+	os.Exit(run(m))
+}
+
+func run(m *testing.M) int {
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{crdDir},
+		ErrorIfCRDPathMissing: true,
+		BinaryAssetsDirectory: localAssets(),
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "start envtest (run `make test` or set KUBEBUILDER_ASSETS): %v\n", err)
+		return 1
+	}
+	defer func() { _ = env.Stop() }()
+
+	scheme := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	k8s, err = client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create client: %v\n", err)
+		return 1
+	}
+	for _, name := range fixtureNamespaces {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if err := k8s.Create(context.Background(), ns); err != nil {
+			fmt.Fprintf(os.Stderr, "create namespace %s: %v\n", name, err)
+			return 1
+		}
+	}
+	return m.Run()
+}
+
+// localAssets returns the envtest binaries downloaded into ../../bin by
+// `make setup-envtest`, used when KUBEBUILDER_ASSETS is unset.
+func localAssets() string {
+	dirs, _ := filepath.Glob("../../bin/k8s/*")
+	if len(dirs) == 0 {
+		return ""
+	}
+	return dirs[len(dirs)-1]
+}
+
+// Valid fixtures and the samples in config/samples must all be accepted.
+func TestValidFixtures(t *testing.T) {
+	samples, err := filepath.Glob(filepath.Join(sampleDir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range append(fixtureFiles(t, "valid"), samples...) {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			for _, obj := range readObjects(t, file) {
+				if err := k8s.Create(t.Context(), obj); err != nil {
+					t.Errorf("create %s %s: %v", obj.GetKind(), obj.GetName(), err)
+				}
+			}
+		})
+	}
+}
+
+// Each invalid fixture holds one object and starts with "# error: <text>",
+// the text the API server must reject it with.
+func TestInvalidFixtures(t *testing.T) {
+	for _, file := range fixtureFiles(t, "invalid") {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			want := expectedError(t, file)
+			objs := readObjects(t, file)
+			if len(objs) != 1 {
+				t.Fatalf("want 1 object, got %d", len(objs))
+			}
+			assertRejected(t, k8s.Create(t.Context(), objs[0]), want)
+		})
+	}
+}
+
+func TestImmutableFields(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("environment project", func(t *testing.T) {
+		env := &v1alpha1.Environment{
+			ObjectMeta: metav1.ObjectMeta{Name: "imm-staging"},
+			Spec:       v1alpha1.EnvironmentSpec{Project: "imm"},
+		}
+		mustCreate(t, env)
+		env.Spec.Project = "imm-staging"
+		assertRejected(t, k8s.Update(ctx, env), "project is immutable")
+	})
+
+	t.Run("service project", func(t *testing.T) {
+		svc := minimalService("imm-api", "imm")
+		mustCreate(t, svc)
+		svc.Spec.Project = "imm-api"
+		assertRejected(t, k8s.Update(ctx, svc), "project is immutable")
+	})
+
+	t.Run("service instance service", func(t *testing.T) {
+		si := &v1alpha1.ServiceInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "imm-worker", Namespace: "acme-staging"},
+			Spec: v1alpha1.ServiceInstanceSpec{
+				Service: "imm-worker",
+				Release: v1alpha1.Release{Type: v1alpha1.ReleaseTrack},
+			},
+		}
+		mustCreate(t, si)
+		si.Spec.Service = "imm-other"
+		assertRejected(t, k8s.Update(ctx, si), "service is immutable")
+	})
+}
+
+func TestServiceDefaults(t *testing.T) {
+	svc := minimalService("dflt-api", "dflt")
+	svc.Spec.Source.Trigger = &v1alpha1.Trigger{
+		Type: v1alpha1.TriggerGitHubWebhook,
+		Config: v1alpha1.TriggerConfig{
+			SecretRef: v1alpha1.SecretKeyRef{Name: "github-webhook", Key: "secret"},
+		},
+	}
+	mustCreate(t, svc)
+
+	var got v1alpha1.Service
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(svc), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.Source.Config.Tag != "latest" {
+		t.Errorf("tag = %q, want latest", got.Spec.Source.Config.Tag)
+	}
+	if got.Spec.Replicas == nil || *got.Spec.Replicas != 1 {
+		t.Errorf("replicas = %v, want 1", got.Spec.Replicas)
+	}
+	events := got.Spec.Source.Trigger.Config.Events
+	if !slices.Equal(events, []v1alpha1.WebhookEvent{v1alpha1.EventRegistryPackage}) {
+		t.Errorf("events = %v, want [registry_package]", events)
+	}
+}
+
+// TestEveryRuleCovered fails when a CEL rule in the CRDs has no test that
+// expects its message.
+func TestEveryRuleCovered(t *testing.T) {
+	covered := map[string]bool{
+		"project is immutable": true, // TestImmutableFields
+		"service is immutable": true, // TestImmutableFields
+	}
+	for _, file := range fixtureFiles(t, "invalid") {
+		covered[expectedError(t, file)] = true
+	}
+
+	files, err := filepath.Glob(filepath.Join(crdDir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var crd apiextensionsv1.CustomResourceDefinition
+		if err := yaml.Unmarshal(data, &crd); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		for _, v := range crd.Spec.Versions {
+			for _, msg := range ruleMessages(v.Schema.OpenAPIV3Schema) {
+				if !covered[msg] {
+					t.Errorf("%s: no test expects %q", crd.Spec.Names.Kind, msg)
+				}
+			}
+		}
+	}
+}
+
+func ruleMessages(s *apiextensionsv1.JSONSchemaProps) []string {
+	if s == nil {
+		return nil
+	}
+	var msgs []string
+	for _, r := range s.XValidations {
+		msgs = append(msgs, r.Message)
+	}
+	for _, p := range s.Properties {
+		msgs = append(msgs, ruleMessages(&p)...)
+	}
+	if s.Items != nil {
+		msgs = append(msgs, ruleMessages(s.Items.Schema)...)
+	}
+	return msgs
+}
+
+func minimalService(name, project string) *v1alpha1.Service {
+	return &v1alpha1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1alpha1.ServiceSpec{
+			Project: project,
+			Source: v1alpha1.Source{
+				Type:   v1alpha1.SourceGitHub,
+				Config: v1alpha1.SourceConfig{Repo: "acme/api", Image: "ghcr.io/acme/api"},
+			},
+			Port: 8080,
+		},
+	}
+}
+
+func mustCreate(t *testing.T, obj client.Object) {
+	t.Helper()
+	if err := k8s.Create(t.Context(), obj); err != nil {
+		t.Fatalf("create %s: %v", obj.GetName(), err)
+	}
+}
+
+func assertRejected(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("accepted, want error containing %q", want)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %q does not contain %q", err.Error(), want)
+	}
+}
+
+func fixtureFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("testdata", dir, "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no fixtures in testdata/%s: %v", dir, err)
+	}
+	return files
+}
+
+func expectedError(t *testing.T, file string) string {
+	t.Helper()
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	line, _ := bufio.NewReader(f).ReadString('\n')
+	want, ok := strings.CutPrefix(strings.TrimSpace(line), "# error: ")
+	if !ok || want == "" {
+		t.Fatalf("%s must start with \"# error: <expected message>\"", file)
+	}
+	return want
+}
+
+func readObjects(t *testing.T, file string) []*unstructured.Unstructured {
+	t.Helper()
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+
+	var objs []*unstructured.Unstructured
+	dec := utilyaml.NewYAMLOrJSONDecoder(f, 4096)
+	for {
+		var m map[string]any
+		err := dec.Decode(&m)
+		if errors.Is(err, io.EOF) {
+			return objs
+		}
+		if err != nil {
+			t.Fatalf("decode %s: %v", file, err)
+		}
+		if m != nil {
+			objs = append(objs, &unstructured.Unstructured{Object: m})
+		}
+	}
+}

@@ -1,0 +1,11 @@
+# error: spec.domains[0]: Invalid value
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: acme-a6
+  namespace: acme-staging
+spec:
+  service: acme-a6
+  release:
+    type: track
+  domains: [Api.Acme.com]

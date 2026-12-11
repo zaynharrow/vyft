@@ -1,0 +1,58 @@
+// Package kube constructs Kubernetes clients with the vyft.dev/v1alpha1 scheme.
+package kube
+
+import (
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+)
+
+// NewScheme returns a runtime.Scheme containing core Kubernetes types and
+// vyft.dev/v1alpha1 CRDs.
+func NewScheme() *runtime.Scheme {
+	s := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(s))
+	utilruntime.Must(vyftv1alpha1.AddToScheme(s))
+	return s
+}
+
+// Clients bundles the typed CRD client (with Watch support) and the core
+// clientset (for pod log streaming and events).
+type Clients struct {
+	Client    client.WithWatch
+	Clientset kubernetes.Interface
+}
+
+// Connect loads kubeconfig (from path if non-empty, else in-cluster) and
+// builds typed clients.
+func Connect(kubeconfigPath string) (*Clients, error) {
+	restCfg, err := loadRestConfig(kubeconfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("load kube config: %w", err)
+	}
+	scheme := NewScheme()
+	k8sClient, err := client.NewWithWatch(restCfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, fmt.Errorf("create controller-runtime client: %w", err)
+	}
+	cs, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create kubernetes clientset: %w", err)
+	}
+	return &Clients{Client: k8sClient, Clientset: cs}, nil
+}
+
+func loadRestConfig(path string) (*rest.Config, error) {
+	if path != "" {
+		return clientcmd.BuildConfigFromFlags("", path)
+	}
+	return rest.InClusterConfig()
+}

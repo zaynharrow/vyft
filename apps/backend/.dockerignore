@@ -1,0 +1,5 @@
+tmp
+dist
+/backend
+.git
+.DS_Store

@@ -1,0 +1,10 @@
+# error: name must equal spec.service
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: acme-api
+  namespace: acme-staging
+spec:
+  service: acme-web
+  release:
+    type: track

@@ -1,0 +1,39 @@
+# Kubebuilder project metadata, so `kubebuilder` subcommands work in this
+# directory. The scaffold itself was written by hand and trimmed.
+cliVersion: 4.10.0
+domain: dev
+layout:
+  - go.kubebuilder.io/v4
+projectName: operator
+repo: github.com/zaynharrow/vyft/apps/operator
+resources:
+  - api:
+      crdVersion: v1
+    domain: dev
+    group: vyft
+    kind: Project
+    path: github.com/zaynharrow/vyft/apps/operator/api/v1alpha1
+    version: v1alpha1
+  - api:
+      crdVersion: v1
+    domain: dev
+    group: vyft
+    kind: Environment
+    path: github.com/zaynharrow/vyft/apps/operator/api/v1alpha1
+    version: v1alpha1
+  - api:
+      crdVersion: v1
+    domain: dev
+    group: vyft
+    kind: Service
+    path: github.com/zaynharrow/vyft/apps/operator/api/v1alpha1
+    version: v1alpha1
+  - api:
+      crdVersion: v1
+      namespaced: true
+    domain: dev
+    group: vyft
+    kind: ServiceInstance
+    path: github.com/zaynharrow/vyft/apps/operator/api/v1alpha1
+    version: v1alpha1
+version: "3"

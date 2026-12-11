@@ -1,0 +1,33 @@
+Vyft is installed in {{ .Release.Namespace }}.
+
+Pull and webhook Secrets that Services refer to go in {{ .Release.Namespace }}.
+List everything Vyft manages with:
+
+  kubectl get vyft,si -A
+{{- if not .Values.gateway.ref }}
+
+gateway.ref is not set, so ServiceInstance domains are not served. Set it to a
+Gateway API Gateway (namespace/name) to enable them.
+{{- end }}
+{{- if and .Values.webhook.enabled (not .Values.webhook.route.enabled) }}
+
+The GitHub webhook receiver is only reachable inside the cluster, at
+http://{{ include "vyft.fullname" . }}-webhook.{{ .Release.Namespace }}.svc/hooks/github.
+Set webhook.route.enabled and webhook.route.hostnames to expose it.
+{{- end }}
+{{- if .Values.ui.enabled }}
+
+Open the UI with:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vyft.ui.fullname" . }} 8080:8080
+
+then visit http://localhost:8080 (user {{ .Values.ui.auth.username }}{{ if not .Values.ui.auth.password }}, password admin{{ end }}).
+{{- end }}
+{{- if .Values.ui.enabled }}
+
+Open the UI with:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vyft.ui.fullname" . }} 8080:8080
+
+then visit http://localhost:8080 (user {{ .Values.ui.auth.username }}{{ if not .Values.ui.auth.password }}, password admin{{ end }}).
+{{- end }}

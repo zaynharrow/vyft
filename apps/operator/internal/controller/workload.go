@@ -1,0 +1,205 @@
+package controller
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+
+	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+)
+
+// annotationVariablesHash on the pod template rolls pods when the
+// Environment's variables Secret changes.
+const annotationVariablesHash = "vyft.dev/variables-hash"
+
+// workload is everything needed to build the objects a ServiceInstance runs.
+type workload struct {
+	instance      *v1alpha1.ServiceInstance
+	service       *v1alpha1.Service
+	image         string
+	env           []*corev1ac.EnvVarApplyConfiguration
+	pullSecret    string
+	variablesHash string
+	// scheme of the public URL, from the Gateway listener serving the first
+	// domain.
+	scheme string
+}
+
+func (w workload) labels() map[string]string {
+	return map[string]string{
+		v1alpha1.LabelManagedBy:      v1alpha1.ManagedByValue,
+		v1alpha1.LabelProject:        w.service.Spec.Project,
+		v1alpha1.LabelEnvironment:    w.instance.Namespace,
+		v1alpha1.LabelService:        w.instance.Name,
+		"app.kubernetes.io/name":     w.instance.Name,
+		"app.kubernetes.io/instance": w.instance.Namespace,
+	}
+}
+
+func (w workload) selector() map[string]string {
+	return map[string]string{v1alpha1.LabelService: w.instance.Name}
+}
+
+func (w workload) owner() *metav1ac.OwnerReferenceApplyConfiguration {
+	return metav1ac.OwnerReference().
+		WithAPIVersion(v1alpha1.GroupVersion.String()).
+		WithKind("ServiceInstance").
+		WithName(w.instance.Name).
+		WithUID(w.instance.UID).
+		WithController(true).
+		WithBlockOwnerDeletion(true)
+}
+
+// replicas is the instance override, else the Service default.
+func (w workload) replicas() int32 {
+	if w.instance.Spec.Replicas != nil {
+		return *w.instance.Spec.Replicas
+	}
+	if w.service.Spec.Replicas != nil {
+		return *w.service.Spec.Replicas
+	}
+	return 1
+}
+
+// resources merges instance overrides over Service defaults field by field,
+// applied as both requests and limits.
+func (w workload) resources() *corev1ac.ResourceRequirementsApplyConfiguration {
+	list := corev1.ResourceList{}
+	for _, r := range []*v1alpha1.Resources{w.service.Spec.Resources, w.instance.Spec.Resources} {
+		if r == nil {
+			continue
+		}
+		if r.CPU != nil {
+			list[corev1.ResourceCPU] = *r.CPU
+		}
+		if r.Memory != nil {
+			list[corev1.ResourceMemory] = *r.Memory
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	return corev1ac.ResourceRequirements().WithRequests(list).WithLimits(list)
+}
+
+func (w workload) deployment() *appsv1ac.DeploymentApplyConfiguration {
+	port := w.service.Spec.Port
+	container := corev1ac.Container().
+		WithName("app").
+		WithImage(w.image).
+		WithPorts(corev1ac.ContainerPort().WithName("http").WithContainerPort(port).WithProtocol(corev1.ProtocolTCP)).
+		WithEnvFrom(corev1ac.EnvFromSource().WithSecretRef(
+			corev1ac.SecretEnvSource().WithName(v1alpha1.EnvironmentVariablesSecret).WithOptional(true))).
+		WithEnv(w.env...)
+	if res := w.resources(); res != nil {
+		container.WithResources(res)
+	}
+	if hc := w.service.Spec.HealthCheck; hc != nil {
+		probePort := port
+		if hc.Port != nil {
+			probePort = *hc.Port
+		}
+		probe := func() *corev1ac.ProbeApplyConfiguration {
+			return corev1ac.Probe().WithHTTPGet(corev1ac.HTTPGetAction().
+				WithPath(hc.Path).
+				WithPort(intstr.FromInt32(probePort)))
+		}
+		container.
+			WithReadinessProbe(probe().WithPeriodSeconds(5)).
+			WithLivenessProbe(probe().WithPeriodSeconds(10).WithFailureThreshold(6))
+	}
+
+	pod := corev1ac.PodSpec().WithContainers(container)
+	if w.pullSecret != "" {
+		pod.WithImagePullSecrets(corev1ac.LocalObjectReference().WithName(w.pullSecret))
+	}
+
+	return appsv1ac.Deployment(w.instance.Name, w.instance.Namespace).
+		WithLabels(w.labels()).
+		WithOwnerReferences(w.owner()).
+		WithSpec(appsv1ac.DeploymentSpec().
+			WithReplicas(w.replicas()).
+			WithSelector(metav1ac.LabelSelector().WithMatchLabels(w.selector())).
+			WithTemplate(corev1ac.PodTemplateSpec().
+				WithLabels(w.labels()).
+				WithAnnotations(map[string]string{annotationVariablesHash: w.variablesHash}).
+				WithSpec(pod)))
+}
+
+func (w workload) internalService() *corev1ac.ServiceApplyConfiguration {
+	port := w.service.Spec.Port
+	return corev1ac.Service(w.instance.Name, w.instance.Namespace).
+		WithLabels(w.labels()).
+		WithOwnerReferences(w.owner()).
+		WithSpec(corev1ac.ServiceSpec().
+			WithType(corev1.ServiceTypeClusterIP).
+			WithSelector(w.selector()).
+			WithPorts(corev1ac.ServicePort().
+				WithName("http").
+				WithProtocol(corev1.ProtocolTCP).
+				WithPort(port).
+				WithTargetPort(intstr.FromInt32(port))))
+}
+
+// outputs are the values other Services read through serviceRef.
+func (w workload) outputs() *v1alpha1.Outputs {
+	host := fmt.Sprintf("%s.%s.svc", w.instance.Name, w.instance.Namespace)
+	port := w.service.Spec.Port
+	return &v1alpha1.Outputs{
+		Host:        host,
+		Port:        port,
+		InternalURL: fmt.Sprintf("http://%s:%d", host, port),
+		URL:         w.url(),
+	}
+}
+
+// url is the public URL of the first domain, or empty.
+func (w workload) url() string {
+	if len(w.instance.Spec.Domains) == 0 {
+		return ""
+	}
+	scheme := w.scheme
+	if scheme == "" {
+		scheme = "http"
+	}
+	return scheme + "://" + w.instance.Spec.Domains[0]
+}
+
+// mergeEnv returns Service env with instance env overriding by name. Service
+// order is kept; new instance variables are appended.
+func mergeEnv(service, instance []v1alpha1.EnvVar) []v1alpha1.EnvVar {
+	merged := slices.Clone(service)
+	for _, v := range instance {
+		i := slices.IndexFunc(merged, func(m v1alpha1.EnvVar) bool { return m.Name == v.Name })
+		if i >= 0 {
+			merged[i] = v
+		} else {
+			merged = append(merged, v)
+		}
+	}
+	return merged
+}
+
+// hashData is a short, stable hash of a Secret's data.
+func hashData(data map[string][]byte) string {
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		h.Write([]byte(k))
+		h.Write([]byte{0})
+		h.Write(data[k])
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
