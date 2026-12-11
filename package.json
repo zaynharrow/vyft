@@ -24,6 +24,8 @@
   "pnpm": {
     "overrides": {
       "minimatch@>=5.0.0 <5.1.8": "^5.1.8",
+      "minimatch@>=11.0.6 <=11.0.9": ">=11.0.10",
+      "css-what@>=2.0.0 <8.1.0": ">=8.1.0",
       "devalue@<5.8.1": ">=5.8.1",
       "axios@>=1.0.0 <1.15.2": ">=1.15.2",
       "@babel/plugin-transform-modules-systemjs@>=7.12.0 <=7.29.3": ">=7.29.4",
