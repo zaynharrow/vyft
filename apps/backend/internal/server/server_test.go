@@ -1,0 +1,116 @@
+package server
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/zaynharrow/vyft/apps/backend/internal/auth"
+	"github.com/zaynharrow/vyft/apps/backend/internal/kube"
+)
+
+func testServer(t *testing.T) http.Handler {
+	t.Helper()
+	codec, err := auth.NewCodec(bytes.Repeat([]byte{1}, 32), nil, time.Hour, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := auth.NewCredentials("admin", "correct-horse-battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{OperatorNamespace: "vyft", SARCacheTTL: time.Second}
+	svc := &auth.Service{Codec: codec, Admin: &creds, AdminUser: "admin"}
+	cl := fake.NewClientBuilder().WithScheme(kube.NewScheme()).Build()
+	return New(cfg, svc, cl, k8sfake.NewClientset()).Handler
+}
+
+func TestPublicAndProtectedRoutes(t *testing.T) {
+	h := testServer(t)
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/healthz", http.StatusNoContent},
+		{"/api/auth/providers", http.StatusOK},
+		{"/api/auth/me", http.StatusUnauthorized},
+		{"/api/projects", http.StatusUnauthorized},
+		{"/api/registries", http.StatusUnauthorized},
+		{"/api/sse/projects/a/environments/b/status", http.StatusUnauthorized},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != tc.want {
+			t.Errorf("GET %s = %d, want %d", tc.path, rec.Code, tc.want)
+		}
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Security-Policy") == "" {
+			t.Errorf("GET %s: security headers missing", tc.path)
+		}
+	}
+}
+
+func TestCrossOriginRequestsAreRejected(t *testing.T) {
+	h := testServer(t)
+	body := `{"username":"admin","password":"correct-horse-battery"}`
+
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		want    int
+	}{
+		{"cross-site fetch", map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		{"foreign origin", map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
+		{"same origin", map[string]string{"Sec-Fetch-Site": "same-origin"}, http.StatusOK},
+		{"non-browser client", nil, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://vyft.test/api/auth/login", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d (%s), want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestConfigRejectsUnsafeSetups(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"nobody can log in":     {"AUTH_ADMIN_ENABLED": "false"},
+		"system prefix":         {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c", "PUBLIC_URL": "https://vyft", "OIDC_GROUPS_PREFIX": "system:"},
+		"oidc without redirect": {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c"},
+		"bad public url":        {"PUBLIC_URL": "vyft.example.com"},
+		"non-positive session":  {"AUTH_SESSION_TTL": "0s"},
+		"invalid groups filter": {"OIDC_ISSUER_URL": "https://idp", "OIDC_CLIENT_ID": "c", "PUBLIC_URL": "https://vyft", "OIDC_GROUPS_FILTER": "("},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for k, v := range env {
+				t.Setenv(k, v)
+			}
+			if _, err := LoadConfig(); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+
+	t.Setenv("PUBLIC_URL", "https://vyft.example.com")
+	t.Setenv("OIDC_ISSUER_URL", "https://idp.example.com")
+	t.Setenv("OIDC_CLIENT_ID", "vyft")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.SecureCookies() || cfg.OIDC.RedirectURL != "https://vyft.example.com/api/auth/oidc/callback" {
+		t.Fatalf("config = %+v", cfg)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,15 +14,30 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+
 	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
 	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
 )
 
+// Registries are kubernetes.io/dockerconfigjson Secrets: shared ones in the
+// operator's namespace, available to the projects their vyft.dev/projects
+// annotation allows, and project ones in a project's namespace.
+
 type RegistryResponse struct {
-	Name      string    `json:"name"`
-	Server    string    `json:"server"`
-	Username  string    `json:"username"`
+	Name     string `json:"name"`
+	Server   string `json:"server"`
+	Username string `json:"username"`
+	// Projects that may use a shared registry; empty means all.
+	Projects  []string  `json:"projects,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// AvailableRegistry is a registry a project's Services can pull with.
+type AvailableRegistry struct {
+	Name   string                     `json:"name"`
+	Scope  vyftv1alpha1.RegistryScope `json:"scope"`
+	Server string                     `json:"server"`
 }
 
 type dockerConfig struct {
@@ -34,38 +50,94 @@ type dockerAuthEntry struct {
 	Auth     string `json:"auth,omitempty"`
 }
 
-func (h *Handler) listRegistries(w http.ResponseWriter, r *http.Request) error {
-	var list corev1.SecretList
-	if err := h.k8s.List(r.Context(), &list, client.InNamespace(h.operatorNS)); err != nil {
-		return apierr.FromKube(err)
+type upsertRegistryRequest struct {
+	Name     string   `json:"name"`
+	Server   string   `json:"server"`
+	Username string   `json:"username"`
+	Password string   `json:"password"`
+	Projects []string `json:"projects,omitempty"`
+}
+
+func (h *Handler) listSharedRegistries(w http.ResponseWriter, r *http.Request) error {
+	return h.listRegistries(w, r, h.operatorNS)
+}
+
+func (h *Handler) upsertSharedRegistry(w http.ResponseWriter, r *http.Request) error {
+	return h.upsertRegistry(w, r, h.operatorNS, true)
+}
+
+func (h *Handler) deleteSharedRegistry(w http.ResponseWriter, r *http.Request) error {
+	return h.deleteRegistry(w, r, h.operatorNS)
+}
+
+func (h *Handler) listProjectRegistries(w http.ResponseWriter, r *http.Request) error {
+	return h.listRegistries(w, r, r.PathValue("project"))
+}
+
+func (h *Handler) upsertProjectRegistry(w http.ResponseWriter, r *http.Request) error {
+	if _, err := h.requireProject(r.Context(), r.PathValue("project")); err != nil {
+		return err
 	}
-	out := make([]RegistryResponse, 0)
-	for i := range list.Items {
-		s := &list.Items[i]
-		if s.Type != corev1.SecretTypeDockerConfigJson {
-			continue
-		}
-		server, username := parseDockerConfig(s.Data[corev1.DockerConfigJsonKey])
-		out = append(out, RegistryResponse{
-			Name:      s.Name,
-			Server:    server,
-			Username:  username,
-			CreatedAt: s.CreationTimestamp.Time,
-		})
+	return h.upsertRegistry(w, r, r.PathValue("project"), false)
+}
+
+func (h *Handler) deleteProjectRegistry(w http.ResponseWriter, r *http.Request) error {
+	return h.deleteRegistry(w, r, r.PathValue("project"))
+}
+
+func (h *Handler) registrySecrets(r *http.Request, namespace string) ([]corev1.Secret, error) {
+	var list corev1.SecretList
+	if err := h.k8s.List(r.Context(), &list, client.InNamespace(namespace)); err != nil {
+		return nil, apierr.FromKube(err)
+	}
+	return slices.DeleteFunc(list.Items, func(s corev1.Secret) bool {
+		return s.Type != corev1.SecretTypeDockerConfigJson || s.Labels[vyftv1alpha1.LabelManagedBy] == vyftv1alpha1.ManagedByValue
+	}), nil
+}
+
+func (h *Handler) listRegistries(w http.ResponseWriter, r *http.Request, namespace string) error {
+	secrets, err := h.registrySecrets(r, namespace)
+	if err != nil {
+		return err
+	}
+	out := make([]RegistryResponse, 0, len(secrets))
+	for i := range secrets {
+		out = append(out, toRegistryResponse(&secrets[i]))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 
-type upsertRegistryRequest struct {
-	Name     string `json:"name"`
-	Server   string `json:"server"`
-	Username string `json:"username"`
-	Password string `json:"password"`
+// availableRegistries lists the registries a project's Services may use,
+// without credentials: the project's own and the shared ones it is allowed.
+func (h *Handler) availableRegistries(w http.ResponseWriter, r *http.Request) error {
+	project := r.PathValue("project")
+	out := []AvailableRegistry{}
+	own, err := h.registrySecrets(r, project)
+	if err != nil {
+		return err
+	}
+	for i := range own {
+		server, _ := parseDockerConfig(own[i].Data[corev1.DockerConfigJsonKey])
+		out = append(out, AvailableRegistry{Name: own[i].Name, Scope: vyftv1alpha1.RegistryProject, Server: server})
+	}
+	shared, err := h.registrySecrets(r, h.operatorNS)
+	if err != nil {
+		return err
+	}
+	for i := range shared {
+		if !allowsProject(&shared[i], project) {
+			continue
+		}
+		server, _ := parseDockerConfig(shared[i].Data[corev1.DockerConfigJsonKey])
+		out = append(out, AvailableRegistry{Name: shared[i].Name, Scope: vyftv1alpha1.RegistryCluster, Server: server})
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+	return nil
 }
 
-func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request) error {
+func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request, namespace string, shared bool) error {
 	var req upsertRegistryRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
@@ -75,6 +147,9 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request) error {
 	username := strings.TrimSpace(req.Username)
 	if name == "" || server == "" || username == "" || req.Password == "" {
 		return apierr.BadRequest("name, server, username, and password are required")
+	}
+	if !shared && len(req.Projects) > 0 {
+		return apierr.BadRequest("projects applies to shared registries only")
 	}
 
 	rawCfg, err := json.Marshal(dockerConfig{
@@ -89,9 +164,13 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return apierr.Internal(err)
 	}
+	annotations := map[string]string{}
+	if len(req.Projects) > 0 {
+		annotations[vyftv1alpha1.AnnotationAllowedProjects] = strings.Join(req.Projects, ",")
+	}
 
 	var existing corev1.Secret
-	err = h.k8s.Get(r.Context(), client.ObjectKey{Namespace: h.operatorNS, Name: name}, &existing)
+	err = h.k8s.Get(r.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &existing)
 	if err == nil {
 		if existing.Type != corev1.SecretTypeDockerConfigJson {
 			return apierr.Conflict("secret with that name already exists with a different type")
@@ -100,16 +179,18 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request) error {
 			existing.Labels = map[string]string{}
 		}
 		existing.Labels[labelSecretType] = secretTypeRegistry
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+		delete(existing.Annotations, vyftv1alpha1.AnnotationAllowedProjects)
+		for k, v := range annotations {
+			existing.Annotations[k] = v
+		}
 		existing.Data = map[string][]byte{corev1.DockerConfigJsonKey: rawCfg}
 		if err := h.k8s.Update(r.Context(), &existing); err != nil {
 			return apierr.FromKube(err)
 		}
-		httpx.WriteJSON(w, http.StatusOK, RegistryResponse{
-			Name:      existing.Name,
-			Server:    server,
-			Username:  username,
-			CreatedAt: existing.CreationTimestamp.Time,
-		})
+		httpx.WriteJSON(w, http.StatusOK, toRegistryResponse(&existing))
 		return nil
 	}
 	if !k8serrors.IsNotFound(err) {
@@ -118,9 +199,10 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request) error {
 
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: h.operatorNS,
-			Labels:    map[string]string{labelSecretType: secretTypeRegistry},
+			Name:        name,
+			Namespace:   namespace,
+			Labels:      map[string]string{labelSecretType: secretTypeRegistry},
+			Annotations: annotations,
 		},
 		Type: corev1.SecretTypeDockerConfigJson,
 		Data: map[string][]byte{corev1.DockerConfigJsonKey: rawCfg},
@@ -128,22 +210,13 @@ func (h *Handler) upsertRegistry(w http.ResponseWriter, r *http.Request) error {
 	if err := h.k8s.Create(r.Context(), secret); err != nil {
 		return apierr.FromKube(err)
 	}
-	httpx.WriteJSON(w, http.StatusCreated, RegistryResponse{
-		Name:      secret.Name,
-		Server:    server,
-		Username:  username,
-		CreatedAt: secret.CreationTimestamp.Time,
-	})
+	httpx.WriteJSON(w, http.StatusCreated, toRegistryResponse(secret))
 	return nil
 }
 
-func (h *Handler) deleteRegistry(w http.ResponseWriter, r *http.Request) error {
-	name, err := httpx.PathString(r, "name")
-	if err != nil {
-		return err
-	}
+func (h *Handler) deleteRegistry(w http.ResponseWriter, r *http.Request, namespace string) error {
 	var existing corev1.Secret
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: h.operatorNS, Name: name}, &existing); err != nil {
+	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: namespace, Name: r.PathValue("name")}, &existing); err != nil {
 		return apierr.FromKube(err)
 	}
 	if existing.Type != corev1.SecretTypeDockerConfigJson {
@@ -154,6 +227,34 @@ func (h *Handler) deleteRegistry(w http.ResponseWriter, r *http.Request) error {
 	}
 	httpx.NoContent(w)
 	return nil
+}
+
+func toRegistryResponse(s *corev1.Secret) RegistryResponse {
+	server, username := parseDockerConfig(s.Data[corev1.DockerConfigJsonKey])
+	resp := RegistryResponse{Name: s.Name, Server: server, Username: username, CreatedAt: s.CreationTimestamp.Time}
+	if allowed := s.Annotations[vyftv1alpha1.AnnotationAllowedProjects]; allowed != "" && strings.TrimSpace(allowed) != "*" {
+		for p := range strings.SplitSeq(allowed, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				resp.Projects = append(resp.Projects, p)
+			}
+		}
+	}
+	return resp
+}
+
+// allowsProject mirrors the operator: a shared registry without the
+// annotation, or with "*", is available to every project.
+func allowsProject(s *corev1.Secret, project string) bool {
+	allowed, ok := s.Annotations[vyftv1alpha1.AnnotationAllowedProjects]
+	if !ok || strings.TrimSpace(allowed) == "*" {
+		return true
+	}
+	for p := range strings.SplitSeq(allowed, ",") {
+		if strings.TrimSpace(p) == project {
+			return true
+		}
+	}
+	return false
 }
 
 func parseDockerConfig(raw []byte) (server, username string) {

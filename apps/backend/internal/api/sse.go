@@ -15,7 +15,6 @@ import (
 
 	"github.com/zaynharrow/vyft/apps/backend/internal/k8sevents"
 	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
-	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
 )
 
 const (
@@ -24,31 +23,18 @@ const (
 )
 
 // streamEnvStatus watches ServiceInstances in an Environment namespace and
-// pushes full status maps (keyed by service name) over SSE.
-func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) {
-	if h.k8s == nil {
-		httpx.WriteError(w, r, apierr.ServiceUnavailable("kubernetes client unavailable"))
-		return
-	}
-	project, err := httpx.PathString(r, "project")
+// pushes full status maps (keyed by service name) over SSE. Errors before the
+// stream starts are returned; afterwards the stream just ends, including when
+// the session expires.
+func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) error {
+	ns, err := h.envNamespace(r, r.PathValue("env"))
 	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, envName); err != nil {
-		httpx.WriteError(w, r, err)
-		return
+		return err
 	}
 
 	var list vyftv1alpha1.ServiceInstanceList
-	if err := h.k8s.List(r.Context(), &list, client.InNamespace(envName)); err != nil {
-		httpx.WriteError(w, r, apierr.FromKube(err))
-		return
+	if err := h.k8s.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
+		return apierr.FromKube(err)
 	}
 	statuses := make(map[string]vyftv1alpha1.ServiceInstanceStatus, len(list.Items))
 	for i := range list.Items {
@@ -56,12 +42,11 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) {
 		statuses[si.Name] = si.Status
 	}
 
-	watcher, err := h.k8s.Watch(r.Context(), &vyftv1alpha1.ServiceInstanceList{}, client.InNamespace(envName), &client.ListOptions{
+	watcher, err := h.k8s.Watch(r.Context(), &vyftv1alpha1.ServiceInstanceList{}, client.InNamespace(ns), &client.ListOptions{
 		Raw: &metav1.ListOptions{ResourceVersion: list.ResourceVersion},
 	})
 	if err != nil {
-		httpx.WriteError(w, r, apierr.ServiceUnavailable(err.Error()))
-		return
+		return apierr.ServiceUnavailable(err.Error())
 	}
 	defer watcher.Stop()
 
@@ -78,7 +63,7 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !send() {
-		return
+		return nil
 	}
 
 	debounce := time.NewTimer(0)
@@ -93,10 +78,10 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
-			return
+			return nil
 		case ev, ok := <-watcher.ResultChan():
 			if !ok {
-				return
+				return nil
 			}
 			si, ok := ev.Object.(*vyftv1alpha1.ServiceInstance)
 			if !ok {
@@ -117,59 +102,40 @@ func (h *Handler) streamEnvStatus(w http.ResponseWriter, r *http.Request) {
 		case <-debounce.C:
 			pending = false
 			if !send() {
-				return
+				return nil
 			}
 		case <-heartbeat.C:
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
-				return
+				return nil
 			}
 			if rc.Flush() != nil {
-				return
+				return nil
 			}
 		}
 	}
 }
 
-// streamServiceEvents watches CoreV1 Events in the Environment namespace and
-// streams events matching the given ServiceInstance over SSE.
-func (h *Handler) streamServiceEvents(w http.ResponseWriter, r *http.Request) {
-	if h.k8s == nil || h.cs == nil {
-		httpx.WriteError(w, r, apierr.ServiceUnavailable("kubernetes client unavailable"))
-		return
-	}
-	project, err := httpx.PathString(r, "project")
+// streamServiceEvents watches Events in the Environment namespace and streams
+// the ones about the given service over SSE.
+func (h *Handler) streamServiceEvents(w http.ResponseWriter, r *http.Request) error {
+	ns, err := h.envNamespace(r, r.PathValue("env"))
 	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
+		return err
 	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	serviceName, err := httpx.PathString(r, "service")
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, envName); err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
+	serviceName := r.PathValue("service")
 
-	watcher, err := h.cs.CoreV1().Events(envName).Watch(r.Context(), metav1.ListOptions{})
+	watcher, err := h.cs.CoreV1().Events(ns).Watch(r.Context(), metav1.ListOptions{})
 	if err != nil {
-		httpx.WriteError(w, r, apierr.ServiceUnavailable(err.Error()))
-		return
+		return apierr.ServiceUnavailable(err.Error())
 	}
 	defer watcher.Stop()
 
 	rc := initSSE(w)
 	if _, err := fmt.Fprint(w, ": ready\n\n"); err != nil {
-		return
+		return nil
 	}
 	if rc.Flush() != nil {
-		return
+		return nil
 	}
 
 	heartbeat := time.NewTicker(sseHeartbeat)
@@ -178,10 +144,10 @@ func (h *Handler) streamServiceEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
-			return
+			return nil
 		case ev, ok := <-watcher.ResultChan():
 			if !ok {
-				return
+				return nil
 			}
 			if ev.Type != watch.Added && ev.Type != watch.Modified {
 				continue
@@ -195,17 +161,17 @@ func (h *Handler) streamServiceEvents(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
-				return
+				return nil
 			}
 			if rc.Flush() != nil {
-				return
+				return nil
 			}
 		case <-heartbeat.C:
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
-				return
+				return nil
 			}
 			if rc.Flush() != nil {
-				return
+				return nil
 			}
 		}
 	}

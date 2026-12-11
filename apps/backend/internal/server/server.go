@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -11,29 +12,33 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/zaynharrow/vyft/apps/backend/internal/api"
+	"github.com/zaynharrow/vyft/apps/backend/internal/auth"
+	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
 	"github.com/zaynharrow/vyft/apps/backend/internal/kube"
 	"github.com/zaynharrow/vyft/apps/backend/internal/web"
 )
 
+// Run starts the backend and blocks until ctx ends. It refuses to start
+// without Kubernetes, because logins and authorization depend on it.
 func Run(ctx context.Context) error {
-	cfg := LoadConfig()
-
-	var (
-		k8s client.WithWatch
-		cs  kubernetes.Interface
-	)
+	cfg, err := LoadConfig()
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
 	clients, err := kube.Connect(cfg.KubeconfigPath)
 	if err != nil {
-		slog.Warn("kubernetes unavailable; API endpoints will return 503", "error", err)
-	} else {
-		k8s = clients.Client
-		cs = clients.Clientset
+		return fmt.Errorf("connect to kubernetes: %w", err)
+	}
+	authService, err := newAuthService(ctx, cfg, clients.Clientset)
+	if err != nil {
+		return err
 	}
 
-	srv := New(cfg, k8s, cs)
+	srv := New(cfg, authService, clients.Client, clients.Clientset)
 	slog.Info("backend listening",
 		"addr", cfg.Addr,
-		"basic_auth", cfg.BasicAuthPass != "",
+		"admin_login", authService.Admin != nil,
+		"oidc", authService.OIDC != nil,
 		"operator_namespace", cfg.OperatorNamespace,
 	)
 
@@ -64,17 +69,76 @@ func Run(ctx context.Context) error {
 	}
 }
 
-func New(cfg Config, k8s client.WithWatch, cs kubernetes.Interface) *http.Server {
+// newAuthService loads the session keys and, when enabled, the admin
+// password from Secrets in the operator namespace, creating them on first
+// start.
+func newAuthService(ctx context.Context, cfg Config, cs kubernetes.Interface) (*auth.Service, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	current, previous, err := auth.LoadOrCreateSessionKeys(ctx, cs, cfg.OperatorNamespace, cfg.SessionSecret)
+	if err != nil {
+		return nil, err
+	}
+	codec, err := auth.NewCodec(current, previous, cfg.SessionTTL, cfg.SecureCookies())
+	if err != nil {
+		return nil, err
+	}
+	s := &auth.Service{Codec: codec, AdminUser: cfg.AdminUser}
+
+	if cfg.AdminEnabled {
+		password, err := auth.LoadOrCreatePassword(ctx, cs, cfg.OperatorNamespace, cfg.AdminSecret)
+		if err != nil {
+			return nil, err
+		}
+		creds, err := auth.NewCredentials(cfg.AdminUser, password)
+		if err != nil {
+			return nil, fmt.Errorf("admin password in secret %s/%s: %w", cfg.OperatorNamespace, cfg.AdminSecret, err)
+		}
+		s.Admin = &creds
+		slog.Info("admin login enabled", "user", cfg.AdminUser, "password_secret", cfg.OperatorNamespace+"/"+cfg.AdminSecret)
+	}
+	if cfg.OIDC != nil {
+		if s.OIDC, err = auth.NewOIDC(*cfg.OIDC, codec); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+// New builds the HTTP server. Outermost first: security headers, then
+// cross-origin protection for unsafe methods, then routing. The health check,
+// login endpoints and the web app are public; the API requires a session.
+func New(cfg Config, authService *auth.Service, k8s client.WithWatch, cs kubernetes.Interface) *http.Server {
+	handler := api.New(k8s, cs, authz.NewSAR(cs, cfg.SARCacheTTL), cfg.OperatorNamespace)
+	authService.Capabilities = handler.GlobalCapabilities
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
-	api.New(k8s, cs, cfg.OperatorNamespace).Register(mux)
+	authService.Register(mux)
+	handler.Register(mux, authService.Require)
 	mux.Handle("/", web.NewStaticHandler())
 
-	handler := basicAuth(cfg.BasicAuthUser, cfg.BasicAuthPass, mux)
+	cop := http.NewCrossOriginProtection()
+	if cfg.PublicURL != "" {
+		if err := cop.AddTrustedOrigin(cfg.PublicURL); err != nil {
+			slog.Warn("ignoring PUBLIC_URL as a trusted origin", "error", err)
+		}
+	}
 
 	return &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           handler,
+		Handler:           securityHeaders(cop.Handler(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
 }

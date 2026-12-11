@@ -11,6 +11,7 @@ import (
 
 	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
 
+	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
 	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
 	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
 )
@@ -19,6 +20,7 @@ type ServiceInstanceResponse struct {
 	Name      string                             `json:"name"`
 	Namespace string                             `json:"namespace"`
 	CreatedAt time.Time                          `json:"createdAt"`
+	LastActor string                             `json:"lastActor,omitempty"`
 	Spec      vyftv1alpha1.ServiceInstanceSpec   `json:"spec"`
 	Status    vyftv1alpha1.ServiceInstanceStatus `json:"status"`
 }
@@ -28,25 +30,41 @@ func toInstanceResponse(si *vyftv1alpha1.ServiceInstance) ServiceInstanceRespons
 		Name:      si.Name,
 		Namespace: si.Namespace,
 		CreatedAt: si.CreationTimestamp.Time,
+		LastActor: si.Annotations[vyftv1alpha1.AnnotationLastActor],
 		Spec:      si.Spec,
 		Status:    si.Status,
 	}
 }
 
+// envNamespace returns the namespace of the request's environment after
+// checking the environment exists in the project.
+func (h *Handler) envNamespace(r *http.Request, env string) (string, error) {
+	project := r.PathValue("project")
+	if _, err := h.requireEnvironment(r.Context(), project, env); err != nil {
+		return "", err
+	}
+	return vyftv1alpha1.EnvironmentNamespace(project, env), nil
+}
+
+func (h *Handler) instance(r *http.Request, env string) (*vyftv1alpha1.ServiceInstance, error) {
+	ns, err := h.envNamespace(r, env)
+	if err != nil {
+		return nil, err
+	}
+	var si vyftv1alpha1.ServiceInstance
+	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: r.PathValue("service")}, &si); err != nil {
+		return nil, apierr.FromKube(err)
+	}
+	return &si, nil
+}
+
 func (h *Handler) listInstances(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
+	ns, err := h.envNamespace(r, r.PathValue("env"))
 	if err != nil {
-		return err
-	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, envName); err != nil {
 		return err
 	}
 	var list vyftv1alpha1.ServiceInstanceList
-	if err := h.k8s.List(r.Context(), &list, client.InNamespace(envName)); err != nil {
+	if err := h.k8s.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
 		return apierr.FromKube(err)
 	}
 	out := make([]ServiceInstanceResponse, 0, len(list.Items))
@@ -59,26 +77,11 @@ func (h *Handler) listInstances(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handler) getInstance(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
+	si, err := h.instance(r, r.PathValue("env"))
 	if err != nil {
 		return err
 	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	serviceName, err := httpx.PathString(r, "service")
-	if err != nil {
-		return err
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, envName); err != nil {
-		return err
-	}
-	var si vyftv1alpha1.ServiceInstance
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: envName, Name: serviceName}, &si); err != nil {
-		return apierr.FromKube(err)
-	}
-	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(&si))
+	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(si))
 	return nil
 }
 
@@ -92,31 +95,36 @@ type patchInstanceRequest struct {
 	Domains        *[]string               `json:"domains,omitempty"`
 }
 
+// checks returns what the patch needs: deploy for the release, scale for
+// replicas, and patch for everything else.
+func (req patchInstanceRequest) checks(r *http.Request, operatorNS string) []authz.Check {
+	var checks []authz.Check
+	if req.Release != nil {
+		checks = append(checks, deployInstances.check(r, operatorNS))
+	}
+	if req.Replicas != nil || req.ClearReplicas {
+		checks = append(checks, scaleInstances.check(r, operatorNS))
+	}
+	if req.Resources != nil || req.ClearResources || req.Env != nil || req.Domains != nil {
+		checks = append(checks, patchInstances.check(r, operatorNS))
+	}
+	return checks
+}
+
 func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	serviceName, err := httpx.PathString(r, "service")
-	if err != nil {
-		return err
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, envName); err != nil {
-		return err
-	}
 	var req patchInstanceRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
 	}
-
-	var si vyftv1alpha1.ServiceInstance
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: envName, Name: serviceName}, &si); err != nil {
-		return apierr.FromKube(err)
+	id := identity(r.Context())
+	if err := h.require(r.Context(), id, req.checks(r, h.operatorNS)...); err != nil {
+		return err
 	}
+	si, err := h.instance(r, r.PathValue("env"))
+	if err != nil {
+		return err
+	}
+	base := si.DeepCopy()
 
 	if req.Release != nil {
 		si.Spec.Release = *req.Release
@@ -137,46 +145,33 @@ func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) error {
 	if req.Domains != nil {
 		si.Spec.Domains = *req.Domains
 	}
+	setLastActor(si, id)
 
-	if err := h.k8s.Update(r.Context(), &si); err != nil {
+	if err := h.k8s.Patch(r.Context(), si, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return apierr.FromKube(err)
 	}
-	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(&si))
+	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(si))
 	return nil
 }
 
 // redeployInstance stamps vyft.dev/resolve-requested with a fresh UUID so the
-// operator re-resolves the tracked tag and rolls out any new digest.
+// operator resolves the tracked tag again and rolls out any new digest.
 func (h *Handler) redeployInstance(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
+	si, err := h.instance(r, r.PathValue("env"))
 	if err != nil {
 		return err
 	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	serviceName, err := httpx.PathString(r, "service")
-	if err != nil {
-		return err
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, envName); err != nil {
-		return err
-	}
-
-	var si vyftv1alpha1.ServiceInstance
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: envName, Name: serviceName}, &si); err != nil {
-		return apierr.FromKube(err)
-	}
+	base := si.DeepCopy()
 	if si.Annotations == nil {
 		si.Annotations = map[string]string{}
 	}
 	si.Annotations[vyftv1alpha1.AnnotationResolveRequested] = uuid.NewString()
+	setLastActor(si, identity(r.Context()))
 
-	if err := h.k8s.Update(r.Context(), &si); err != nil {
+	if err := h.k8s.Patch(r.Context(), si, client.MergeFrom(base)); err != nil {
 		return apierr.FromKube(err)
 	}
-	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(&si))
+	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(si))
 	return nil
 }
 
@@ -185,20 +180,8 @@ type promoteInstanceRequest struct {
 }
 
 // promoteInstance pins the target environment's ServiceInstance to the exact
-// digest currently running in fromEnvironment.
+// digest running in fromEnvironment.
 func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	targetEnv, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	serviceName, err := httpx.PathString(r, "service")
-	if err != nil {
-		return err
-	}
 	var req promoteInstanceRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
@@ -206,32 +189,42 @@ func (h *Handler) promoteInstance(w http.ResponseWriter, r *http.Request) error 
 	if req.FromEnvironment == "" {
 		return apierr.BadRequest("fromEnvironment is required")
 	}
-	if _, err := h.requireEnvironment(r.Context(), project, targetEnv); err != nil {
-		return err
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, req.FromEnvironment); err != nil {
+	project, service := r.PathValue("project"), r.PathValue("service")
+	id := identity(r.Context())
+	if err := h.require(r.Context(), id, authz.Check{
+		Verb: "get", Group: groupVyft, Resource: "serviceinstances",
+		Namespace: vyftv1alpha1.EnvironmentNamespace(project, req.FromEnvironment), Name: service,
+	}); err != nil {
 		return err
 	}
 
-	var src vyftv1alpha1.ServiceInstance
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: req.FromEnvironment, Name: serviceName}, &src); err != nil {
-		return apierr.FromKube(err)
+	src, err := h.instance(r, req.FromEnvironment)
+	if err != nil {
+		return err
 	}
 	if src.Status.Digest == "" {
-		return apierr.Conflict(fmt.Sprintf("service %q in %q has no resolved digest to promote", serviceName, req.FromEnvironment))
+		return apierr.Conflict(fmt.Sprintf("service %q in %q has no resolved digest to promote", service, req.FromEnvironment))
 	}
-
-	var dst vyftv1alpha1.ServiceInstance
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: targetEnv, Name: serviceName}, &dst); err != nil {
-		return apierr.FromKube(err)
+	dst, err := h.instance(r, r.PathValue("env"))
+	if err != nil {
+		return err
 	}
+	base := dst.DeepCopy()
 	dst.Spec.Release = vyftv1alpha1.Release{
 		Type:   vyftv1alpha1.ReleasePin,
 		Config: &vyftv1alpha1.ReleaseConfig{Digest: src.Status.Digest},
 	}
-	if err := h.k8s.Update(r.Context(), &dst); err != nil {
+	setLastActor(dst, id)
+	if err := h.k8s.Patch(r.Context(), dst, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return apierr.FromKube(err)
 	}
-	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(&dst))
+	httpx.WriteJSON(w, http.StatusOK, toInstanceResponse(dst))
 	return nil
+}
+
+func setLastActor(si *vyftv1alpha1.ServiceInstance, id authz.Identity) {
+	if si.Annotations == nil {
+		si.Annotations = map[string]string{}
+	}
+	si.Annotations[vyftv1alpha1.AnnotationLastActor] = id.User
 }

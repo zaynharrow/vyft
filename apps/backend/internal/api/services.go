@@ -7,6 +7,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
 
@@ -33,22 +34,13 @@ func toServiceResponse(s *vyftv1alpha1.Service) ServiceResponse {
 }
 
 func (h *Handler) listServices(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	if _, err := h.requireProject(r.Context(), project); err != nil {
-		return err
-	}
 	var list vyftv1alpha1.ServiceList
-	if err := h.k8s.List(r.Context(), &list); err != nil {
+	if err := h.k8s.List(r.Context(), &list, client.InNamespace(r.PathValue("project"))); err != nil {
 		return apierr.FromKube(err)
 	}
-	out := make([]ServiceResponse, 0)
+	out := make([]ServiceResponse, 0, len(list.Items))
 	for i := range list.Items {
-		if list.Items[i].Spec.Project == project {
-			out = append(out, toServiceResponse(&list.Items[i]))
-		}
+		out = append(out, toServiceResponse(&list.Items[i]))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -68,10 +60,7 @@ type createServiceRequest struct {
 }
 
 func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
+	project := r.PathValue("project")
 	if _, err := h.requireProject(r.Context(), project); err != nil {
 		return err
 	}
@@ -79,7 +68,8 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
 	}
-	if strings.TrimSpace(req.Name) == "" {
+	name := strings.TrimSpace(strings.ToLower(req.Name))
+	if name == "" {
 		return apierr.BadRequest("name is required")
 	}
 
@@ -93,11 +83,11 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
 
 	svc := &vyftv1alpha1.Service{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        prefixedName(project, req.Name),
+			Name:        name,
+			Namespace:   project,
 			Annotations: annotations,
 		},
 		Spec: vyftv1alpha1.ServiceSpec{
-			Project:     project,
 			DisplayName: strings.TrimSpace(req.DisplayName),
 			Source:      req.Source,
 			Port:        req.Port,
@@ -115,15 +105,7 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handler) getService(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	name, err := httpx.PathString(r, "service")
-	if err != nil {
-		return err
-	}
-	svc, err := h.requireService(r.Context(), project, name)
+	svc, err := h.requireService(r.Context(), r.PathValue("project"), r.PathValue("service"))
 	if err != nil {
 		return err
 	}
@@ -145,22 +127,15 @@ type patchServiceRequest struct {
 }
 
 func (h *Handler) patchService(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	name, err := httpx.PathString(r, "service")
-	if err != nil {
-		return err
-	}
 	var req patchServiceRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
 	}
-	svc, err := h.requireService(r.Context(), project, name)
+	svc, err := h.requireService(r.Context(), r.PathValue("project"), r.PathValue("service"))
 	if err != nil {
 		return err
 	}
+	base := svc.DeepCopy()
 
 	if req.DisplayName != nil {
 		svc.Spec.DisplayName = strings.TrimSpace(*req.DisplayName)
@@ -198,7 +173,7 @@ func (h *Handler) patchService(w http.ResponseWriter, r *http.Request) error {
 		svc.Spec.Env = *req.Env
 	}
 
-	if err := h.k8s.Update(r.Context(), svc); err != nil {
+	if err := h.k8s.Patch(r.Context(), svc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return apierr.FromKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusOK, toServiceResponse(svc))
@@ -206,15 +181,7 @@ func (h *Handler) patchService(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handler) deleteService(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	name, err := httpx.PathString(r, "service")
-	if err != nil {
-		return err
-	}
-	svc, err := h.requireService(r.Context(), project, name)
+	svc, err := h.requireService(r.Context(), r.PathValue("project"), r.PathValue("service"))
 	if err != nil {
 		return err
 	}

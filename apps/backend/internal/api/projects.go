@@ -1,19 +1,28 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
 
 	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
 	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
 )
+
+// namespaceTimeout is how long creating a project waits for the operator to
+// create its namespace before adding the default environment.
+var namespaceTimeout = 30 * time.Second
 
 type ProjectResponse struct {
 	Name      string                     `json:"name"`
@@ -31,14 +40,22 @@ func toProjectResponse(p *vyftv1alpha1.Project) ProjectResponse {
 	}
 }
 
+// listProjects returns the projects the identity may see.
 func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) error {
 	var list vyftv1alpha1.ProjectList
 	if err := h.k8s.List(r.Context(), &list); err != nil {
 		return apierr.FromKube(err)
 	}
+	id := identity(r.Context())
 	out := make([]ProjectResponse, 0, len(list.Items))
 	for i := range list.Items {
-		out = append(out, toProjectResponse(&list.Items[i]))
+		ok, err := h.canViewProject(r.Context(), id, list.Items[i].Name)
+		if err != nil {
+			return err
+		}
+		if ok {
+			out = append(out, toProjectResponse(&list.Items[i]))
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -61,6 +78,13 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 	if name == "" {
 		return apierr.BadRequest("name is required")
 	}
+	exists, err := h.namespaceExists(r.Context(), name)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return apierr.Conflict(fmt.Sprintf("namespace %q already exists; choose another project name", name))
+	}
 
 	proj := &vyftv1alpha1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -73,14 +97,17 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 		return apierr.FromKube(err)
 	}
 
-	createDefault := req.CreateDefaultEnvironment == nil || *req.CreateDefaultEnvironment
-	if createDefault {
+	if req.CreateDefaultEnvironment == nil || *req.CreateDefaultEnvironment {
+		if err := h.waitForProjectNamespace(r.Context(), name); err != nil {
+			return &apierr.APIError{
+				Status:  http.StatusGatewayTimeout,
+				Code:    apierr.CodeInternal,
+				Message: fmt.Sprintf("project %q was created, but its namespace is not ready yet; add the environment later", name),
+			}
+		}
 		env := &vyftv1alpha1.Environment{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-production"},
-			Spec: vyftv1alpha1.EnvironmentSpec{
-				Project:     name,
-				DisplayName: "Production",
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: "production", Namespace: name},
+			Spec:       vyftv1alpha1.EnvironmentSpec{DisplayName: "Production"},
 		}
 		if err := h.k8s.Create(r.Context(), env); err != nil && !k8serrors.IsAlreadyExists(err) {
 			return apierr.FromKube(err)
@@ -91,12 +118,24 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// waitForProjectNamespace waits until the operator has created and labelled
+// the project's namespace.
+func (h *Handler) waitForProjectNamespace(ctx context.Context, project string) error {
+	return wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, namespaceTimeout, true, func(ctx context.Context) (bool, error) {
+		var ns corev1.Namespace
+		err := h.k8s.Get(ctx, client.ObjectKey{Name: project}, &ns)
+		if k8serrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return ns.Labels[vyftv1alpha1.LabelProject] == project && ns.DeletionTimestamp.IsZero(), nil
+	})
+}
+
 func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) error {
-	name, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	proj, err := h.requireProject(r.Context(), name)
+	proj, err := h.requireProject(r.Context(), r.PathValue("project"))
 	if err != nil {
 		return err
 	}
@@ -110,25 +149,22 @@ type patchProjectRequest struct {
 }
 
 func (h *Handler) patchProject(w http.ResponseWriter, r *http.Request) error {
-	name, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
 	var req patchProjectRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
 	}
-	proj, err := h.requireProject(r.Context(), name)
+	proj, err := h.requireProject(r.Context(), r.PathValue("project"))
 	if err != nil {
 		return err
 	}
+	base := proj.DeepCopy()
 	if req.DisplayName != nil {
 		proj.Spec.DisplayName = strings.TrimSpace(*req.DisplayName)
 	}
 	if req.Variables != nil {
 		proj.Spec.Variables = *req.Variables
 	}
-	if err := h.k8s.Update(r.Context(), proj); err != nil {
+	if err := h.k8s.Patch(r.Context(), proj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return apierr.FromKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusOK, toProjectResponse(proj))
@@ -136,11 +172,7 @@ func (h *Handler) patchProject(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handler) deleteProject(w http.ResponseWriter, r *http.Request) error {
-	name, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	proj, err := h.requireProject(r.Context(), name)
+	proj, err := h.requireProject(r.Context(), r.PathValue("project"))
 	if err != nil {
 		return err
 	}

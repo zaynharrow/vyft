@@ -1,0 +1,262 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+
+	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
+	"github.com/zaynharrow/vyft/apps/backend/internal/platform/apierr"
+	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
+
+	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+)
+
+const (
+	groupVyft = "vyft.dev"
+	groupCore = ""
+)
+
+// scope says which namespace a rule is checked in.
+type scope int
+
+const (
+	// scopeCluster checks cluster-wide.
+	scopeCluster scope = iota
+	// scopeOperator checks in the operator's namespace.
+	scopeOperator
+	// scopeProject checks in the project's namespace.
+	scopeProject
+	// scopeEnv checks in the environment's namespace.
+	scopeEnv
+)
+
+// rule is a Kubernetes RBAC permission a request needs.
+type rule struct {
+	verb        string
+	group       string
+	resource    string
+	subresource string
+	scope       scope
+	// nameParam is the path parameter naming the object, if any.
+	nameParam string
+}
+
+// check resolves the rule for a request.
+func (rl rule) check(r *http.Request, operatorNS string) authz.Check {
+	c := authz.Check{Verb: rl.verb, Group: rl.group, Resource: rl.resource, Subresource: rl.subresource}
+	project, env := r.PathValue("project"), r.PathValue("env")
+	if env == "" {
+		env = r.URL.Query().Get("environment")
+	}
+	switch rl.scope {
+	case scopeOperator:
+		c.Namespace = operatorNS
+	case scopeProject:
+		c.Namespace = project
+	case scopeEnv:
+		c.Namespace = vyftv1alpha1.EnvironmentNamespace(project, env)
+	}
+	if rl.nameParam != "" {
+		c.Name = r.PathValue(rl.nameParam)
+	}
+	return c
+}
+
+// The permissions Vyft checks. The chart's vyft-viewer, vyft-deployer,
+// vyft-editor and vyft-admin ClusterRoles grant them.
+var (
+	createProjects = rule{verb: "create", group: groupVyft, resource: "projects", scope: scopeCluster}
+	updateProject  = rule{verb: "update", group: groupVyft, resource: "projects", scope: scopeProject, nameParam: "project"}
+	deleteProject  = rule{verb: "delete", group: groupVyft, resource: "projects", scope: scopeProject, nameParam: "project"}
+
+	createEnvironments = rule{verb: "create", group: groupVyft, resource: "environments", scope: scopeProject}
+	updateEnvironment  = rule{verb: "update", group: groupVyft, resource: "environments", scope: scopeEnv, nameParam: "env"}
+	deleteEnvironments = rule{verb: "delete", group: groupVyft, resource: "environments", scope: scopeProject, nameParam: "env"}
+
+	listServices   = rule{verb: "list", group: groupVyft, resource: "services", scope: scopeProject}
+	createServices = rule{verb: "create", group: groupVyft, resource: "services", scope: scopeProject}
+	patchServices  = rule{verb: "patch", group: groupVyft, resource: "services", scope: scopeProject, nameParam: "service"}
+	deleteServices = rule{verb: "delete", group: groupVyft, resource: "services", scope: scopeProject, nameParam: "service"}
+
+	listInstances  = rule{verb: "list", group: groupVyft, resource: "serviceinstances", scope: scopeEnv}
+	watchInstances = rule{verb: "watch", group: groupVyft, resource: "serviceinstances", scope: scopeEnv}
+	getInstance    = rule{verb: "get", group: groupVyft, resource: "serviceinstances", scope: scopeEnv, nameParam: "service"}
+	patchInstances = rule{verb: "patch", group: groupVyft, resource: "serviceinstances", scope: scopeEnv, nameParam: "service"}
+	// deployInstances and scaleInstances are virtual subresources: Kubernetes
+	// does not serve them, but RBAC rules can grant them, which lets the
+	// deployer role deploy and scale without editing anything else.
+	deployInstances = rule{verb: "update", group: groupVyft, resource: "serviceinstances", subresource: "deploy", scope: scopeEnv, nameParam: "service"}
+	scaleInstances  = rule{verb: "update", group: groupVyft, resource: "serviceinstances", subresource: "scale", scope: scopeEnv, nameParam: "service"}
+
+	listEnvSecrets   = rule{verb: "list", group: groupCore, resource: "secrets", scope: scopeEnv}
+	createEnvSecrets = rule{verb: "create", group: groupCore, resource: "secrets", scope: scopeEnv}
+	updateEnvSecrets = rule{verb: "update", group: groupCore, resource: "secrets", scope: scopeEnv, nameParam: "name"}
+	deleteEnvSecrets = rule{verb: "delete", group: groupCore, resource: "secrets", scope: scopeEnv, nameParam: "name"}
+
+	listProjectSecrets   = rule{verb: "list", group: groupCore, resource: "secrets", scope: scopeProject}
+	createProjectSecrets = rule{verb: "create", group: groupCore, resource: "secrets", scope: scopeProject}
+	updateProjectSecrets = rule{verb: "update", group: groupCore, resource: "secrets", scope: scopeProject}
+	deleteProjectSecrets = rule{verb: "delete", group: groupCore, resource: "secrets", scope: scopeProject, nameParam: "name"}
+
+	listSharedSecrets   = rule{verb: "list", group: groupCore, resource: "secrets", scope: scopeOperator}
+	createSharedSecrets = rule{verb: "create", group: groupCore, resource: "secrets", scope: scopeOperator}
+	updateSharedSecrets = rule{verb: "update", group: groupCore, resource: "secrets", scope: scopeOperator}
+	deleteSharedSecrets = rule{verb: "delete", group: groupCore, resource: "secrets", scope: scopeOperator, nameParam: "name"}
+
+	readLogs    = rule{verb: "get", group: groupCore, resource: "pods", subresource: "log", scope: scopeEnv}
+	listEvents  = rule{verb: "list", group: groupCore, resource: "events", scope: scopeEnv}
+	watchEvents = rule{verb: "watch", group: groupCore, resource: "events", scope: scopeEnv}
+)
+
+// route is one API endpoint and what it requires.
+type route struct {
+	pattern string
+	handler func(http.ResponseWriter, *http.Request) error
+	// rules must all be allowed.
+	rules []rule
+	// viewer requires read access to the project: list services in its
+	// namespace or list instances in one of its environments.
+	viewer bool
+	// mutating routes are audit logged.
+	mutating bool
+}
+
+// Routes returns every API endpoint. Each declares the permissions it needs,
+// so authorization cannot be forgotten on a new endpoint.
+func (h *Handler) Routes() []route {
+	return []route{
+		{pattern: "GET /api/projects", handler: h.listProjects},
+		{pattern: "POST /api/projects", handler: h.createProject, rules: []rule{createProjects}, mutating: true},
+		{pattern: "GET /api/projects/{project}", handler: h.getProject, viewer: true},
+		{pattern: "PATCH /api/projects/{project}", handler: h.patchProject, rules: []rule{updateProject}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}", handler: h.deleteProject, rules: []rule{deleteProject}, mutating: true},
+		{pattern: "GET /api/projects/{project}/capabilities", handler: h.projectCapabilities, viewer: true},
+
+		{pattern: "GET /api/projects/{project}/environments", handler: h.listEnvironments, viewer: true},
+		{pattern: "POST /api/projects/{project}/environments", handler: h.createEnvironment, rules: []rule{createEnvironments}, mutating: true},
+		{pattern: "GET /api/projects/{project}/environments/{env}", handler: h.getEnvironment, viewer: true},
+		{pattern: "PATCH /api/projects/{project}/environments/{env}", handler: h.patchEnvironment, rules: []rule{updateEnvironment}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/environments/{env}", handler: h.deleteEnvironment, rules: []rule{deleteEnvironments}, mutating: true},
+
+		{pattern: "GET /api/projects/{project}/services", handler: h.listServices, viewer: true},
+		{pattern: "POST /api/projects/{project}/services", handler: h.createService, rules: []rule{createServices}, mutating: true},
+		{pattern: "GET /api/projects/{project}/services/{service}", handler: h.getService, viewer: true},
+		{pattern: "PATCH /api/projects/{project}/services/{service}", handler: h.patchService, rules: []rule{patchServices}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/services/{service}", handler: h.deleteService, rules: []rule{deleteServices}, mutating: true},
+
+		{pattern: "GET /api/projects/{project}/environments/{env}/instances", handler: h.listInstances, rules: []rule{listInstances}},
+		{pattern: "GET /api/projects/{project}/environments/{env}/instances/{service}", handler: h.getInstance, rules: []rule{getInstance}},
+		// What patching needs depends on the fields changed; the handler checks.
+		{pattern: "PATCH /api/projects/{project}/environments/{env}/instances/{service}", handler: h.patchInstance, rules: []rule{getInstance}, mutating: true},
+		{pattern: "POST /api/projects/{project}/environments/{env}/instances/{service}/redeploy", handler: h.redeployInstance, rules: []rule{deployInstances}, mutating: true},
+		// Promote also needs to read the source instance; the handler checks.
+		{pattern: "POST /api/projects/{project}/environments/{env}/instances/{service}/promote", handler: h.promoteInstance, rules: []rule{deployInstances}, mutating: true},
+
+		{pattern: "GET /api/projects/{project}/environments/{env}/secrets", handler: h.listEnvSecrets, rules: []rule{listEnvSecrets}},
+		{pattern: "PUT /api/projects/{project}/environments/{env}/secrets/{name}", handler: h.upsertEnvSecret, rules: []rule{createEnvSecrets, updateEnvSecrets}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/environments/{env}/secrets/{name}", handler: h.deleteEnvSecret, rules: []rule{deleteEnvSecrets}, mutating: true},
+
+		{pattern: "GET /api/projects/{project}/environments/{env}/services/{service}/logs", handler: h.tailServiceLogs, rules: []rule{readLogs}},
+		{pattern: "GET /api/projects/{project}/environments/{env}/services/{service}/events", handler: h.listServiceEvents, rules: []rule{listEvents}},
+		{pattern: "GET /api/sse/projects/{project}/environments/{env}/status", handler: h.streamEnvStatus, rules: []rule{listInstances, watchInstances}},
+		{pattern: "GET /api/sse/projects/{project}/environments/{env}/services/{service}/events", handler: h.streamServiceEvents, rules: []rule{watchEvents}},
+
+		{pattern: "GET /api/registries", handler: h.listSharedRegistries, rules: []rule{listSharedSecrets}},
+		{pattern: "POST /api/registries", handler: h.upsertSharedRegistry, rules: []rule{createSharedSecrets, updateSharedSecrets}, mutating: true},
+		{pattern: "DELETE /api/registries/{name}", handler: h.deleteSharedRegistry, rules: []rule{deleteSharedSecrets}, mutating: true},
+		{pattern: "GET /api/projects/{project}/registries", handler: h.listProjectRegistries, rules: []rule{listProjectSecrets}},
+		{pattern: "POST /api/projects/{project}/registries", handler: h.upsertProjectRegistry, rules: []rule{createProjectSecrets, updateProjectSecrets}, mutating: true},
+		{pattern: "DELETE /api/projects/{project}/registries/{name}", handler: h.deleteProjectRegistry, rules: []rule{deleteProjectSecrets}, mutating: true},
+		{pattern: "GET /api/projects/{project}/registries/available", handler: h.availableRegistries, viewer: true},
+	}
+}
+
+// Register mounts every route, each behind require (the session check),
+// authorization and, for mutations, the audit log.
+func (h *Handler) Register(mux *http.ServeMux, require func(http.Handler) http.Handler) {
+	for _, rt := range h.Routes() {
+		mux.Handle(rt.pattern, require(h.serve(rt)))
+	}
+}
+
+func (h *Handler) serve(rt route) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := authz.FromContext(r.Context())
+		if !ok {
+			httpx.WriteError(w, r, apierr.Unauthorized("log in to continue"))
+			return
+		}
+		if err := h.authorize(r, rt, id); err != nil {
+			h.audit(r, rt, id, err)
+			httpx.WriteError(w, r, err)
+			return
+		}
+		err := rt.handler(w, r)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+		}
+		if rt.mutating {
+			h.audit(r, rt, id, err)
+		}
+	})
+}
+
+func (h *Handler) authorize(r *http.Request, rt route, id authz.Identity) error {
+	for _, rl := range rt.rules {
+		if err := h.require(r.Context(), id, rl.check(r, h.operatorNS)); err != nil {
+			return err
+		}
+	}
+	if rt.viewer {
+		project := r.PathValue("project")
+		ok, err := h.canViewProject(r.Context(), id, project)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return apierr.NotFound(fmt.Sprintf("project %q not found", project))
+		}
+	}
+	return nil
+}
+
+// require returns a Forbidden error unless id may do every check.
+func (h *Handler) require(ctx context.Context, id authz.Identity, checks ...authz.Check) error {
+	for _, c := range checks {
+		ok, err := h.az.Allowed(ctx, id, c)
+		if err != nil {
+			return apierr.Internal(err)
+		}
+		if !ok {
+			return apierr.Forbidden("you need permission to " + c.String())
+		}
+	}
+	return nil
+}
+
+func (h *Handler) audit(r *http.Request, rt route, id authz.Identity, err error) {
+	status := http.StatusOK
+	if err != nil {
+		status = apierr.FromKube(err).Status
+	}
+	slog.InfoContext(r.Context(), "audit",
+		"actor", id.User,
+		"method", id.Method,
+		"route", rt.pattern,
+		"project", r.PathValue("project"),
+		"environment", r.PathValue("env"),
+		"name", firstNonEmpty(r.PathValue("service"), r.PathValue("name")),
+		"status", status,
+	)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

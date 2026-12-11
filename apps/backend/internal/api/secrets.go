@@ -36,6 +36,9 @@ func toEnvSecretResponse(s *corev1.Secret) EnvSecretResponse {
 	}
 }
 
+// isOperatorManagedSecret reports Secrets users must not see or change
+// through the UI: the variables Secret, anything the operator manages, and
+// non-Opaque Secrets such as copied pull secrets.
 func isOperatorManagedSecret(s *corev1.Secret) bool {
 	if s.Name == vyftv1alpha1.EnvironmentVariablesSecret {
 		return true
@@ -47,20 +50,12 @@ func isOperatorManagedSecret(s *corev1.Secret) bool {
 }
 
 func (h *Handler) listEnvSecrets(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
+	ns, err := h.envNamespace(r, r.PathValue("env"))
 	if err != nil {
 		return err
 	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, envName); err != nil {
-		return err
-	}
-
 	var list corev1.SecretList
-	if err := h.k8s.List(r.Context(), &list, client.InNamespace(envName)); err != nil {
+	if err := h.k8s.List(r.Context(), &list, client.InNamespace(ns)); err != nil {
 		return apierr.FromKube(err)
 	}
 	out := make([]EnvSecretResponse, 0)
@@ -81,22 +76,11 @@ type upsertEnvSecretRequest struct {
 }
 
 func (h *Handler) upsertEnvSecret(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
+	ns, err := h.envNamespace(r, r.PathValue("env"))
 	if err != nil {
 		return err
 	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	secretName, err := httpx.PathString(r, "name")
-	if err != nil {
-		return err
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, envName); err != nil {
-		return err
-	}
-	secretName = strings.TrimSpace(strings.ToLower(secretName))
+	secretName := strings.TrimSpace(strings.ToLower(r.PathValue("name")))
 	if secretName == "" || secretName == vyftv1alpha1.EnvironmentVariablesSecret {
 		return apierr.BadRequest("invalid secret name")
 	}
@@ -108,14 +92,13 @@ func (h *Handler) upsertEnvSecret(w http.ResponseWriter, r *http.Request) error 
 	if len(req.Data) == 0 {
 		return apierr.BadRequest("data must contain at least one key")
 	}
-
 	data := make(map[string][]byte, len(req.Data))
 	for k, v := range req.Data {
 		data[k] = []byte(v)
 	}
 
 	var existing corev1.Secret
-	err = h.k8s.Get(r.Context(), client.ObjectKey{Namespace: envName, Name: secretName}, &existing)
+	err = h.k8s.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: secretName}, &existing)
 	if err == nil {
 		if isOperatorManagedSecret(&existing) {
 			return apierr.Forbidden("cannot modify operator-managed secret")
@@ -132,12 +115,9 @@ func (h *Handler) upsertEnvSecret(w http.ResponseWriter, r *http.Request) error 
 	}
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: envName,
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: data,
+		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: ns},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       data,
 	}
 	if err := h.k8s.Create(r.Context(), secret); err != nil {
 		return apierr.FromKube(err)
@@ -147,23 +127,12 @@ func (h *Handler) upsertEnvSecret(w http.ResponseWriter, r *http.Request) error 
 }
 
 func (h *Handler) deleteEnvSecret(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
+	ns, err := h.envNamespace(r, r.PathValue("env"))
 	if err != nil {
-		return err
-	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	secretName, err := httpx.PathString(r, "name")
-	if err != nil {
-		return err
-	}
-	if _, err := h.requireEnvironment(r.Context(), project, envName); err != nil {
 		return err
 	}
 	var existing corev1.Secret
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: envName, Name: secretName}, &existing); err != nil {
+	if err := h.k8s.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: r.PathValue("name")}, &existing); err != nil {
 		return apierr.FromKube(err)
 	}
 	if isOperatorManagedSecret(&existing) {

@@ -1,12 +1,14 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	vyftv1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
 
@@ -30,23 +32,15 @@ func toEnvironmentResponse(e *vyftv1alpha1.Environment) EnvironmentResponse {
 	}
 }
 
+// listEnvironments returns the project's Environments the identity may see.
 func (h *Handler) listEnvironments(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
+	envs, err := h.visibleEnvironments(r.Context(), identity(r.Context()), r.PathValue("project"))
 	if err != nil {
 		return err
 	}
-	if _, err := h.requireProject(r.Context(), project); err != nil {
-		return err
-	}
-	var list vyftv1alpha1.EnvironmentList
-	if err := h.k8s.List(r.Context(), &list); err != nil {
-		return apierr.FromKube(err)
-	}
-	out := make([]EnvironmentResponse, 0)
-	for i := range list.Items {
-		if list.Items[i].Spec.Project == project {
-			out = append(out, toEnvironmentResponse(&list.Items[i]))
-		}
+	out := make([]EnvironmentResponse, 0, len(envs))
+	for i := range envs {
+		out = append(out, toEnvironmentResponse(&envs[i]))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -60,10 +54,7 @@ type createEnvironmentRequest struct {
 }
 
 func (h *Handler) createEnvironment(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
+	project := r.PathValue("project")
 	if _, err := h.requireProject(r.Context(), project); err != nil {
 		return err
 	}
@@ -71,14 +62,22 @@ func (h *Handler) createEnvironment(w http.ResponseWriter, r *http.Request) erro
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
 	}
-	if strings.TrimSpace(req.Name) == "" {
+	name := strings.TrimSpace(strings.ToLower(req.Name))
+	if name == "" {
 		return apierr.BadRequest("name is required")
+	}
+	namespace := vyftv1alpha1.EnvironmentNamespace(project, name)
+	exists, err := h.namespaceExists(r.Context(), namespace)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return apierr.Conflict(fmt.Sprintf("namespace %q already exists; choose another environment name", namespace))
 	}
 
 	env := &vyftv1alpha1.Environment{
-		ObjectMeta: metav1.ObjectMeta{Name: prefixedName(project, req.Name)},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: project},
 		Spec: vyftv1alpha1.EnvironmentSpec{
-			Project:     project,
 			DisplayName: strings.TrimSpace(req.DisplayName),
 			Variables:   req.Variables,
 		},
@@ -91,15 +90,7 @@ func (h *Handler) createEnvironment(w http.ResponseWriter, r *http.Request) erro
 }
 
 func (h *Handler) getEnvironment(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	env, err := h.requireEnvironment(r.Context(), project, envName)
+	env, err := h.requireEnvironment(r.Context(), r.PathValue("project"), r.PathValue("env"))
 	if err != nil {
 		return err
 	}
@@ -113,29 +104,22 @@ type patchEnvironmentRequest struct {
 }
 
 func (h *Handler) patchEnvironment(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
 	var req patchEnvironmentRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		return err
 	}
-	env, err := h.requireEnvironment(r.Context(), project, envName)
+	env, err := h.requireEnvironment(r.Context(), r.PathValue("project"), r.PathValue("env"))
 	if err != nil {
 		return err
 	}
+	base := env.DeepCopy()
 	if req.DisplayName != nil {
 		env.Spec.DisplayName = strings.TrimSpace(*req.DisplayName)
 	}
 	if req.Variables != nil {
 		env.Spec.Variables = *req.Variables
 	}
-	if err := h.k8s.Update(r.Context(), env); err != nil {
+	if err := h.k8s.Patch(r.Context(), env, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return apierr.FromKube(err)
 	}
 	httpx.WriteJSON(w, http.StatusOK, toEnvironmentResponse(env))
@@ -143,15 +127,7 @@ func (h *Handler) patchEnvironment(w http.ResponseWriter, r *http.Request) error
 }
 
 func (h *Handler) deleteEnvironment(w http.ResponseWriter, r *http.Request) error {
-	project, err := httpx.PathString(r, "project")
-	if err != nil {
-		return err
-	}
-	envName, err := httpx.PathString(r, "env")
-	if err != nil {
-		return err
-	}
-	env, err := h.requireEnvironment(r.Context(), project, envName)
+	env, err := h.requireEnvironment(r.Context(), r.PathValue("project"), r.PathValue("env"))
 	if err != nil {
 		return err
 	}
