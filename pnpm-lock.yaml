@@ -55,9 +55,6 @@ importers:
       '@fontsource-variable/inter':
         specifier: ^5.3.1
         version: 5.3.1
-      '@fontsource-variable/space-grotesk':
-        specifier: ^5.3.1
-        version: 5.3.1
       '@fontsource/geist-mono':
         specifier: ^5.3.1
         version: 5.3.1
@@ -1322,9 +1319,6 @@ packages:
 
   '@fontsource-variable/inter@5.3.1':
     resolution: {integrity: sha512-McJ04rv2/XRd98ijTMKdCTKTDn3DLEiKQ3ZwZ2/DZ+SZPLDVyBkmECYEOV322SwIljiiUzis+IZ6NxZ7+bUPQQ==}
-
-  '@fontsource-variable/space-grotesk@5.3.1':
-    resolution: {integrity: sha512-GhwnT6YFaclGwj/9pICM7l1TIXxlV1SH4m2hc0dFkkrmonervA/Hl88sMblYVYMFxfDVLaUQ7Hr4xw8lqM4+Dg==}
 
   '@fontsource/geist-mono@5.3.1':
     resolution: {integrity: sha512-Zln23k+Zpo++dJfjTYZ0rJ9fBmWoNBP2b2F60kkeViwTzx1J0EmpEvSMpP4IBrpxJvNTnp3AVCCjgZA4hffS5g==}
@@ -6340,8 +6334,6 @@ snapshots:
   '@fontsource-variable/geist@5.3.1': {}
 
   '@fontsource-variable/inter@5.3.1': {}
-
-  '@fontsource-variable/space-grotesk@5.3.1': {}
 
   '@fontsource/geist-mono@5.3.1': {}
 

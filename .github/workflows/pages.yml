@@ -6,6 +6,7 @@ on:
     paths:
       - apps/marketing/**
       - apps/docs/**
+      - packages/ui/**
   workflow_dispatch:
 
 concurrency:

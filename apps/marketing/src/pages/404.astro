@@ -1,0 +1,185 @@
+---
+import "../styles/global.css";
+import BrandMark from "../components/BrandMark.astro";
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <meta name="theme-color" content="#0e1011" />
+    <title>404 — Vyft</title>
+  </head>
+  <body class="flex min-h-screen flex-col">
+    <a href="#main-content" class="m-skip-link">Skip to content</a>
+
+    <header class="m-container flex h-16 items-center justify-between">
+      <a
+        href="/"
+        class="inline-flex min-h-[36px] items-center text-[#eef1f1]"
+        style="gap: 6px; text-decoration: none;"
+      >
+        <span style="display: inline-flex; transform: translateY(0.25px);">
+          <BrandMark height={12} />
+        </span>
+        <span
+          class="font-semibold text-[#eef1f1]"
+          style="font-size: 16.5px; line-height: 1; letter-spacing: -0.03em;"
+        >
+          Vyft
+        </span>
+      </a>
+
+      <nav aria-label="Primary" class="flex items-center gap-5 sm:gap-7">
+        <a href="/docs/" class="m-nav-link">Docs</a>
+        <a href="/#pricing" class="m-nav-link">Pricing</a>
+        <a
+          href="https://github.com/zaynharrow/vyft"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="m-nav-link m-nav-desktop-only"
+        >
+          GitHub
+        </a>
+        <a
+          href="/docs/getting-started/installation/"
+          class="m-btn-secondary"
+          style="height: 2.25rem; padding-inline: 0.875rem;"
+        >
+          Install
+        </a>
+      </nav>
+    </header>
+
+    <main id="main-content" class="flex flex-1 items-center py-16 sm:py-24">
+      <div class="m-container">
+        <div class="grid items-start gap-8 lg:grid-cols-12 lg:gap-12">
+          <div class="lg:col-span-4">
+            <div
+              class="m-mono font-medium select-none"
+              style="font-size: clamp(3.5rem, 7vw, 5.25rem); line-height: 0.94; letter-spacing: -0.05em; color: rgba(238, 241, 241, 0.16);"
+              aria-hidden="true"
+            >
+              404
+            </div>
+            <div
+              class="m-mono mt-3 text-[13px]"
+              style="color: var(--m-accent);"
+            >
+              NotFound
+            </div>
+          </div>
+
+          <div class="min-w-0 lg:col-span-8">
+            <h1
+              class="m-h1"
+              style="font-size: clamp(2rem, 3.4vw, 2.75rem); line-height: 1.1;"
+            >
+              This page doesn&rsquo;t exist.
+            </h1>
+            <p class="m-lead mt-4">
+              The URL may have moved or been mistyped. Jump back to the homepage
+              or head straight into the documentation.
+            </p>
+
+            <div
+              class="m-code-panel mt-7"
+              style="max-width: 580px; background-color: var(--m-surface-deep);"
+            >
+              <div class="m-mono overflow-x-auto px-5 py-4 text-[12.5px] leading-[1.8]">
+                <pre class="m-0"><code><span class="tok-dim">$</span> <span class="tok-str">GET</span> <span class="tok-key" data-404-path>/unknown</span>
+<span class="tok-kind">Error from server (NotFound):</span> <span class="tok-str">route &quot;<span data-404-path-msg>/unknown</span>&quot; not found</span></code></pre>
+              </div>
+            </div>
+
+            <div class="mt-7 flex flex-wrap items-center gap-3">
+              <a href="/" class="m-btn-primary">Back to home</a>
+              <a href="/docs/" class="m-btn-secondary">Read the docs</a>
+            </div>
+
+            <div
+              class="m-divider mt-10 flex flex-wrap items-center gap-x-7 gap-y-2 pt-6"
+              style="max-width: 580px;"
+            >
+              <a href="/docs/getting-started/installation/" class="m-nav-link">
+                Installation guide
+              </a>
+              <a href="/#pricing" class="m-nav-link">Pricing</a>
+              <a
+                href="https://github.com/zaynharrow/vyft"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="m-nav-link"
+              >
+                GitHub repository
+              </a>
+              <a
+                href="https://github.com/zaynharrow/vyft/issues"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="m-nav-link"
+              >
+                Report an issue
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer class="m-divider py-12">
+      <div
+        class="m-container flex flex-wrap items-center justify-between gap-4 text-[14px]"
+        style="color: var(--m-ink-muted);"
+      >
+        <div class="flex items-center" style="gap: 10px;">
+          <span class="inline-flex items-center text-[#eef1f1]" style="gap: 5px;">
+            <span style="display: inline-flex; transform: translateY(0.25px);">
+              <BrandMark height={10.5} />
+            </span>
+            <span
+              class="font-semibold text-[#eef1f1]"
+              style="font-size: 14px; line-height: 1; letter-spacing: -0.025em;"
+            >
+              Vyft
+            </span>
+          </span>
+          <span>&middot;</span>
+          <span>Apache-2.0</span>
+        </div>
+        <div class="flex items-center gap-6">
+          <a href="/docs/" class="m-nav-link">Docs</a>
+          <a href="/docs/getting-started/installation/" class="m-nav-link">
+            Installation
+          </a>
+          <a
+            href="https://github.com/zaynharrow/vyft"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="m-nav-link"
+          >
+            GitHub
+          </a>
+          <a
+            href="https://github.com/zaynharrow/vyft/issues"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="m-nav-link"
+          >
+            Issues
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const rawPath = window.location.pathname || "/";
+      const safePath = rawPath.length > 64 ? `${rawPath.slice(0, 61)}...` : rawPath;
+      for (const el of document.querySelectorAll("[data-404-path], [data-404-path-msg]")) {
+        el.textContent = safePath;
+      }
+    </script>
+  </body>
+</html>
