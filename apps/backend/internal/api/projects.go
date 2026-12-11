@@ -47,15 +47,15 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) error {
 		return apierr.FromKube(err)
 	}
 	id := identity(r.Context())
-	out := make([]ProjectResponse, 0, len(list.Items))
-	for i := range list.Items {
-		ok, err := h.canViewProject(r.Context(), id, list.Items[i].Name)
-		if err != nil {
-			return err
-		}
-		if ok {
-			out = append(out, toProjectResponse(&list.Items[i]))
-		}
+	visible, err := parallelFilter(list.Items, func(p vyftv1alpha1.Project) (bool, error) {
+		return h.canViewProject(r.Context(), id, p.Name)
+	})
+	if err != nil {
+		return err
+	}
+	out := make([]ProjectResponse, 0, len(visible))
+	for i := range visible {
+		out = append(out, toProjectResponse(&visible[i]))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	httpx.WriteJSON(w, http.StatusOK, out)

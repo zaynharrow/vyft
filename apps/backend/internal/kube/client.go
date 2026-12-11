@@ -38,6 +38,11 @@ func Connect(kubeconfigPath string) (*Clients, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load kube config: %w", err)
 	}
+	// Every API request is authorized with SubjectAccessReviews, often
+	// several per request, so client-go's default limit of 5 requests per
+	// second would queue them. The API server answers them cheaply.
+	restCfg.QPS = 100
+	restCfg.Burst = 200
 	scheme := NewScheme()
 	k8sClient, err := client.NewWithWatch(restCfg, client.Options{Scheme: scheme})
 	if err != nil {

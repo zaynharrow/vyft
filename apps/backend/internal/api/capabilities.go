@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"sync"
 
 	"github.com/zaynharrow/vyft/apps/backend/internal/authz"
 	"github.com/zaynharrow/vyft/apps/backend/internal/platform/httpx"
@@ -63,17 +64,31 @@ func (h *Handler) projectCapabilities(w http.ResponseWriter, r *http.Request) er
 	return nil
 }
 
+// evaluate answers every rule at once; each is its own SubjectAccessReview.
 func (h *Handler) evaluate(r *http.Request, id authz.Identity, rules map[string]rule) (map[string]bool, error) {
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		firstErr error
+	)
 	out := make(map[string]bool, len(rules))
 	for name, rl := range rules {
 		c := rl.check(r, h.operatorNS)
 		// Ask about the kind of object, not one named object.
 		c.Name = ""
-		ok, err := h.az.Allowed(r.Context(), id, c)
-		if err != nil {
-			return nil, wrapAuthz(err)
-		}
-		out[name] = ok
+		wg.Go(func() {
+			ok, err := h.az.Allowed(r.Context(), id, c)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			out[name] = ok
+		})
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, wrapAuthz(firstErr)
 	}
 	return out, nil
 }

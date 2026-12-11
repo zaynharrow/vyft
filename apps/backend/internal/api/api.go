@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -119,17 +120,37 @@ func (h *Handler) visibleEnvironments(ctx context.Context, id authz.Identity, pr
 	if all {
 		return list.Items, nil
 	}
-	var out []vyftv1alpha1.Environment
-	for _, env := range list.Items {
-		ok, err := h.az.Allowed(ctx, id, authz.Check{
+	out, err := parallelFilter(list.Items, func(env vyftv1alpha1.Environment) (bool, error) {
+		return h.az.Allowed(ctx, id, authz.Check{
 			Verb: "list", Group: groupVyft, Resource: "serviceinstances",
 			Namespace: vyftv1alpha1.EnvironmentNamespace(project, env.Name),
 		})
-		if err != nil {
-			return nil, wrapAuthz(err)
+	})
+	return out, wrapAuthz(err)
+}
+
+// parallelFilter keeps the items keep accepts, asking about up to 16 at a
+// time, in their original order.
+func parallelFilter[T any](items []T, keep func(T) (bool, error)) ([]T, error) {
+	results := make([]bool, len(items))
+	errs := make([]error, len(items))
+	sem := make(chan struct{}, 16)
+	var wg sync.WaitGroup
+	for i := range items {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			results[i], errs[i] = keep(items[i])
+		})
+	}
+	wg.Wait()
+	var out []T
+	for i := range items {
+		if errs[i] != nil {
+			return nil, errs[i]
 		}
-		if ok {
-			out = append(out, env)
+		if results[i] {
+			out = append(out, items[i])
 		}
 	}
 	return out, nil
