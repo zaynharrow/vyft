@@ -31,10 +31,14 @@ pnpm dev
 | `pnpm cluster:ensure` | Start the cluster and install Vyft only if it is missing (runs before `pnpm dev`) |
 | `pnpm cluster:deploy` | Rebuild the operator and install it on the cluster |
 | `pnpm cluster:deploy:ui` | Same, plus the web UI in the cluster |
+| `pnpm cluster:deploy:e2e` | Same, plus Dex as a test SSO provider, as the e2e suite needs |
+| `pnpm cluster:password` | Print the UI admin password |
 | `pnpm cluster:down` | Delete the cluster |
 | `pnpm cluster:reset` | Delete and redeploy the cluster |
 
-`pnpm test:e2e` starts the web app on port 3000 via Playwright’s `webServer` (or reuses one already listening). `pnpm dev` for `web` also uses port 3000 (`vite.config.ts`).
+The e2e suite tests what is deployed in the cluster, not local dev servers. Deploy your changes with `pnpm cluster:deploy:e2e`, then run `pnpm test:e2e`: Playwright port-forwards to the UI and to Dex, logs in as the admin (password read from the cluster) and as Dex users, and checks logins, permissions, admission rules and the app flows. Set `KUBECONFIG` to run it against another cluster, for example one installed from a release with `kubectl apply -f https://vyft.dev/install.yaml` and `hack/dex`. `pnpm test:e2e:site` checks the public site at vyft.dev.
+
+`pnpm dev` runs the backend and web app locally against the dev cluster; log in as `admin` with the password from `pnpm cluster:password`. After changing the CRDs' scope, recreate the cluster with `pnpm cluster:reset`.
 
 ## Code Style
 

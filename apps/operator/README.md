@@ -4,12 +4,12 @@ Kubernetes operator for Vyft. Describe a project with four resources in
 `vyft.dev/v1alpha1` and get running, reachable apps. GitHub Actions builds the
 image; a GitHub webhook tells Vyft to deploy it.
 
-| Kind | Scope | What it is |
-|------|-------|------------|
-| `Project` | Cluster | Groups Environments and Services; variables for all of them |
-| `Environment` | Cluster | A copy of the project, such as `acme-staging`; gets a namespace with the same name |
-| `Service` | Cluster | An app, defined once per project: where its image comes from, its port and defaults |
-| `ServiceInstance` | Namespaced | A Service in one Environment: the image it runs, replicas, env and domains |
+| Kind | Lives in | What it is |
+|------|----------|------------|
+| `Project` | the cluster | Groups Environments and Services; variables for all of them. Gets the namespace `acme` |
+| `Environment` | `acme` | A copy of the project, such as `staging`; gets the namespace `acme-staging` |
+| `Service` | `acme` | An app, defined once per project: where its image comes from, its port and defaults |
+| `ServiceInstance` | `acme-staging` | A Service in one Environment: the image it runs, replicas, env and domains |
 
 A Service gets one ServiceInstance in every Environment of its project. An
 instance either **tracks** a tag, and redeploys when GitHub says a new image is
@@ -22,6 +22,7 @@ Vyft is removed.
 
 - [Quickstart: deploy an app from GitHub](#quickstart-deploy-an-app-from-github)
 - [Try it locally on kind](#try-it-locally-on-kind)
+- [Access](#access)
 - [Troubleshooting](#troubleshooting)
 - [Configuration](#configuration)
 - [API reference](docs/api.md) and [design decisions](docs/decisions.md)
@@ -101,20 +102,36 @@ Copy [docs/examples/github-actions-build.yml](docs/examples/github-actions-build
 to `.github/workflows/build.yml` in your app's repo and push. It pushes
 `ghcr.io/<owner>/<repo>:main` on every push to `main`.
 
-If the package is private (the default for private repos), give Vyft a token
-that can read it, a [personal access token](https://github.com/settings/tokens)
-with `read:packages`:
+### 4. Create the project
 
 ```bash
-kubectl -n vyft create secret docker-registry ghcr-pull \
+kubectl apply -f - <<'EOF'
+apiVersion: vyft.dev/v1alpha1
+kind: Project
+metadata:
+  name: acme
+EOF
+kubectl wait --for=jsonpath='{.status.phase}'=Active project/acme
+```
+
+Vyft creates the namespace `acme`, where the project's Environments, Services
+and Secrets live.
+
+If the package is private (the default for private repos), give the project a
+token that can read it, a
+[personal access token](https://github.com/settings/tokens) with
+`read:packages`:
+
+```bash
+kubectl -n acme create secret docker-registry ghcr-pull \
   --docker-server=ghcr.io --docker-username=<github user> --docker-password=<token>
 ```
 
-### 4. Create the webhook secret
+Then create the webhook secret:
 
 ```bash
 WEBHOOK_SECRET=$(openssl rand -hex 32)
-kubectl -n vyft create secret generic github-webhook \
+kubectl -n acme create secret generic github-webhook \
   --from-literal=secret="$WEBHOOK_SECRET"
 echo "$WEBHOOK_SECRET"   # you need it in step 6
 ```
@@ -126,37 +143,30 @@ apply it with `kubectl apply -f acme.yaml`:
 
 ```yaml
 apiVersion: vyft.dev/v1alpha1
-kind: Project
+kind: Environment
 metadata:
-  name: acme
+  name: staging             # gets the namespace acme-staging
+  namespace: acme
 ---
 apiVersion: vyft.dev/v1alpha1
 kind: Environment
 metadata:
-  name: acme-staging        # always <project>-<something>; also the namespace
-spec:
-  project: acme
----
-apiVersion: vyft.dev/v1alpha1
-kind: Environment
-metadata:
-  name: acme-production
-spec:
-  project: acme
+  name: production
+  namespace: acme
 ---
 apiVersion: vyft.dev/v1alpha1
 kind: Service
 metadata:
-  name: acme-api            # always <project>-<something>
+  name: api
+  namespace: acme
 spec:
-  project: acme
   source:
     type: github
     config:
       repo: acme/api                    # owner/name on GitHub
       image: ghcr.io/acme/api           # what the workflow pushes, no tag
       tag: main                         # the tag instances track
-      pullSecretName: ghcr-pull         # omit for public images
+      pullSecret: { name: ghcr-pull }   # omit for public images
     trigger:
       type: githubWebhook
       config:
@@ -167,8 +177,8 @@ spec:
     path: /healthz
 ```
 
-Vyft creates both namespaces and an `acme-api` ServiceInstance in each, both
-tracking `main`. Watch them come up:
+Vyft creates the namespaces `acme-staging` and `acme-production` and an `api`
+ServiceInstance in each, both tracking `main`. Watch them come up:
 
 ```bash
 kubectl get si -A -w
@@ -183,7 +193,7 @@ In the app's repo, open **Settings → Webhooks → Add webhook**:
 
 - **Payload URL**: `https://hooks.example.com/hooks/github`
 - **Content type**: `application/json`
-- **Secret**: the value from step 4
+- **Secret**: the webhook secret from step 4
 - **Events**: *Let me select individual events* → **Registry packages**
 
 GitHub sends a ping first; it should get a green check. `registry_package`
@@ -198,7 +208,7 @@ which resolves `main` to its new digest and rolls it out to every tracking
 instance:
 
 ```bash
-kubectl -n acme-staging get si acme-api -w -o wide   # watch DIGEST change
+kubectl -n acme-staging get si api -w -o wide   # watch DIGEST change
 ```
 
 ### 8. Add a domain
@@ -206,9 +216,9 @@ kubectl -n acme-staging get si acme-api -w -o wide   # watch DIGEST change
 Domains belong to one Environment. Add one to production:
 
 ```bash
-kubectl -n acme-production patch si acme-api --type=merge \
+kubectl -n acme-production patch si api --type=merge \
   -p '{"spec":{"domains":["api.example.com"]}}'
-kubectl -n acme-production get si acme-api   # URL column shows the address
+kubectl -n acme-production get si api   # URL column shows the address
 ```
 
 ### 9. Promote
@@ -217,23 +227,55 @@ Pin production to the exact image staging runs. Production then ignores new
 images until the next promotion:
 
 ```bash
-DIGEST=$(kubectl -n acme-staging get si acme-api -o jsonpath='{.status.digest}')
-kubectl -n acme-production patch si acme-api --type=merge \
+DIGEST=$(kubectl -n acme-staging get si api -o jsonpath='{.status.digest}')
+kubectl -n acme-production patch si api --type=merge \
   -p "{\"spec\":{\"release\":{\"type\":\"pin\",\"config\":{\"digest\":\"$DIGEST\"}}}}"
 ```
 
 To make production track `main` again:
 
 ```bash
-kubectl -n acme-production patch si acme-api --type=merge \
+kubectl -n acme-production patch si api --type=merge \
   -p '{"spec":{"release":{"type":"track","config":null}}}'
 ```
+
+## Access
+
+Who can do what is plain Kubernetes RBAC, for `kubectl` and the web UI alike.
+Vyft ships four ClusterRoles, each including the one before:
+
+| Role | Can |
+|---|---|
+| `vyft-viewer` | See Projects, Environments, Services and instances, logs and events |
+| `vyft-deployer` | Also deploy, promote and scale |
+| `vyft-editor` | Also change Environments, Services, instances, variables and Secrets |
+| `vyft-admin` | Also create and delete Projects and grant access |
+
+Bind one in a project's namespace for the whole project; the operator copies
+the binding into every environment namespace:
+
+```bash
+kubectl -n acme create rolebinding alice --clusterrole=vyft-editor --user=oidc:alice@example.com
+```
+
+Or in one environment's namespace for that environment only, for example edit
+staging but only view production:
+
+```bash
+kubectl -n acme-staging create rolebinding devs --clusterrole=vyft-editor --group=oidc:developers
+kubectl -n acme-production create rolebinding devs --clusterrole=vyft-viewer --group=oidc:developers
+```
+
+Web UI users log in with the built-in admin (user `vyft:admin`, group
+`vyft:admins`, bound to `vyft-admin` by the chart) or with single sign-on,
+where usernames and groups get the `oidc:` prefix. The roles also aggregate
+into Kubernetes' built-in `view`, `edit` and `admin`.
 
 ## Try it locally on kind
 
 One command creates a kind cluster, builds the operator image, installs it with
-Helm and deploys [config/samples/podinfo.yaml](config/samples/podinfo.yaml), two
-podinfo Services in staging and production:
+Helm and deploys [config/samples/podinfo](config/samples/podinfo), two podinfo
+Services in staging and production:
 
 ```bash
 make e2e        # or hack/e2e-kind.sh; CLEANUP=1 deletes the cluster after
@@ -256,14 +298,17 @@ The `Ready` condition's reason says what is wrong:
 | Reason | Meaning | Fix |
 |---|---|---|
 | `ResolveFailed` | The tag could not be resolved; the message has the registry error | Check `image` and `tag`, that the image was pushed, and the pull secret. A running instance keeps its last image. Retried every 30s |
-| `PullSecretNotFound` | `pullSecretName` does not exist in `vyft` | Create it there (step 3) |
+| `PullSecretNotFound` | The pull secret does not exist: in the project's namespace, or in `vyft` for `scope: Cluster` | Create it there (step 4) |
+| `PullSecretInvalid` | The pull secret is not a `kubernetes.io/dockerconfigjson` Secret | Recreate it with `kubectl create secret docker-registry` |
+| `PullSecretNotAllowed` | A shared pull secret's `vyft.dev/projects` annotation does not list the project | Add the project to the annotation, or use a project secret |
 | `DependencyNotReady` | A `serviceRef` points at a Service with no instance or output yet in this Environment | Create that Service; `url` outputs also need domains |
 | `RolloutFailed` | The Deployment missed its progress deadline | `kubectl -n <environment> describe deploy <service>`; often a failing health check or crash |
 | `GatewayNotConfigured` | The instance has domains but the Gateway API CRDs or `gateway.ref` are missing | Install a Gateway API implementation, set `gateway.ref`, restart the operator |
 | `GatewayNotFound` | `gateway.ref` names a Gateway that does not exist | Create it or fix `gateway.ref` |
 | `RouteNotAccepted` | The Gateway rejected the HTTPRoute; the message says why | Usually the listener's `allowedRoutes` excludes the namespace |
-| `ServiceNotFound`, `EnvironmentNotFound`, `ProjectMismatch` | The instance points at a missing Service, sits in a namespace that is not an Environment, or mixes projects | Fix the instance or create what is missing |
-| `ProjectNotFound`, `NamespaceConflict` | On Environments: the Project is missing, or a namespace with the Environment's name already exists and is not Vyft's | Create the Project, or rename the Environment |
+| `ServiceNotFound`, `EnvironmentNotFound` | The instance points at a missing Service, or sits in a namespace that is not an Environment's | Fix the instance or create what is missing |
+| `NamespaceConflict` | On Projects and Environments: the namespace Vyft would create (`<project>` or `<project>-<environment>`) already exists and is not theirs | Rename the Project or Environment; Vyft never takes over a namespace |
+| `ProjectNotFound` | On Environments and Services: the Project is missing | Create the Project |
 
 Webhook problems show up on the GitHub side (**Settings → Webhooks → Recent
 deliveries**) and as `InvalidSignature` events on the Service when the secret
@@ -284,19 +329,28 @@ Chart values ([chart/values.yaml](chart/values.yaml) has all of them):
 | `image.repository`, `image.tag` | `ghcr.io/zaynharrow/vyft/operator`, chart version | Operator image |
 | `ui.enabled` | `true` | Deploy the web UI (`svc/vyft-ui`, port 8080) |
 | `ui.image.repository`, `ui.image.tag` | `ghcr.io/zaynharrow/vyft/backend`, chart version | UI image |
-| `ui.auth.username`, `ui.auth.password` | `admin`, empty (built-in `admin`) | UI basic auth; password required with `ui.route.enabled` |
+| `ui.publicURL` | `""` | Where users reach the UI; required with `ui.route.enabled`; `https` makes cookies Secure |
+| `ui.auth.admin.enabled`, `ui.auth.admin.username` | `true`, `admin` | The built-in admin; its password is generated into the Secret `vyft-ui-auth` |
+| `ui.auth.sessionTTL` | `12h` | How long a login lasts |
+| `ui.oidc.*` | disabled | Single sign-on: `issuerURL`, `clientID`, `clientSecretRef`, claims and prefixes |
 | `ui.route.enabled`, `ui.route.hostnames`, `ui.route.parentRefs` | `false`, `[]`, `[]` (gateway.ref) | Expose the UI through an HTTPRoute |
+| `access.bindAdminGroup` | `true` | Bind group `vyft:admins` (the built-in admin) to `vyft-admin` |
+| `access.clusterBindings` | `[]` | More cluster-wide role bindings for users or groups |
 | `replicaCount`, `leaderElection` | `1`, `true` | Replicas; only the leader reconciles, all serve webhooks |
 | `logLevel` | `info` | `debug`, `info` or `error` |
 
-Pull and webhook Secrets referenced by Services live in the release namespace.
+Pull and webhook Secrets referenced by Services live in the project's namespace;
+shared registry Secrets (`pullSecret.scope: Cluster`) live in the release
+namespace. Admission policies keep Environments and Services in project
+namespaces and stop anyone but the operator from labelling a namespace as a
+Vyft one, so the chart needs Kubernetes 1.30 or newer.
 
 Helm installs the CRDs from `chart/crds` on first install only and never
 deletes them, so uninstalling keeps your projects. Before `helm upgrade`, run
 `kubectl apply --server-side -f chart/crds`.
 
 The operator binary's flags, for running it outside the chart:
-`--gateway`, `--operator-namespace`, `--webhook-bind-address` (`:9000`),
+`--gateway`, `--operator-namespace`, `--ui-service-account`, `--webhook-bind-address` (`:9000`),
 `--metrics-bind-address` (`:8080`), `--health-probe-bind-address` (`:8081`),
 `--leader-elect`.
 
@@ -316,7 +370,8 @@ make run ARGS=--gateway=gateway-system/public   # run against the current cluste
 - `api/v1alpha1`: the types. Each file in `testdata/invalid` starts with
   `# error: <message>` and must be rejected with that message;
   `TestEveryRuleCovered` fails if a CEL rule has no test.
-- `internal/controller`: the four controllers, tested against envtest with an
+- `internal/controller`: the five controllers (project, environment, service,
+  instance and access), tested against envtest with an
   in-memory registry. envtest has no garbage collector or namespace controller,
   so cascading deletes are checked through owner references and on kind.
 - `internal/webhook`: the GitHub webhook receiver.

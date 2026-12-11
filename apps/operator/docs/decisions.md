@@ -12,19 +12,33 @@ Where Milestone 1 differs from the plan:
   characters (4); `image` has no tag (5).
 - **Domains** use Gateway API HTTPRoutes instead of Ingress, and the
   `--ingress-class` and `--cluster-issuer` flags became `--gateway` (17).
-- **Secrets** referenced by Services live in the operator's namespace (1).
+- **Secrets** referenced by Services live in the Project's namespace; shared
+  registry Secrets live in the operator's namespace (1).
+- **Namespaced model**: Environments and Services live in their Project's
+  namespace with short names, instead of being cluster-scoped with
+  `<project>-` prefixes and `spec.project` (4, 21).
+- **Access** is Kubernetes RBAC with four Vyft ClusterRoles (23).
 
-## 1. Secrets referenced by cluster-scoped Services live in the operator's namespace
+## 1. Where the Secrets a Service uses live
 
-`Service` is cluster-scoped, so `spec.source.config.pullSecretName` and
-`spec.source.trigger.config.secretRef` have no namespace of their own.
+A Service lives in its Project's namespace, and so do the Secrets it names:
 
-- **Webhook secret**: read from the operator's namespace.
-- **Pull secret**: a `kubernetes.io/dockerconfigjson` Secret in the operator's
-  namespace. The operator uses it to resolve tags to digests and copies it into
-  each Environment's namespace so pods can pull.
+- **Webhook secret**: `trigger.config.secretRef`, in the Project's namespace.
+- **Pull secret**: `source.config.pullSecret` names a
+  `kubernetes.io/dockerconfigjson` Secret. With `scope: Project` (the default)
+  it is in the Project's namespace; with `scope: Cluster` it is a shared
+  Secret in the operator's namespace, usable only by the Projects listed in
+  its `vyft.dev/projects` annotation (unset or `*` means every Project). The
+  operator uses it to resolve tags and copies it into each Environment's
+  namespace so pods can pull. A Secret of the wrong type reports
+  `PullSecretInvalid`; a shared Secret that does not allow the Project reports
+  `PullSecretNotAllowed`.
 - **`secretRef` in `env`**: resolved in the Environment's namespace, so each
   Environment can hold its own value under the same name.
+
+Shared registries are for credentials an admin hands to many Projects. Editors
+of a Project can read Secrets in its Environment namespaces, including the
+copied pull secret, so prefer read-only pull tokens.
 
 ## 2. Webhook requests are stored as an annotation, not in memory
 
@@ -46,17 +60,26 @@ time. They reuse the `EnvVar` type so the restriction can be lifted later
 without a schema break. `valueFrom` is available on Service and ServiceInstance
 `env`.
 
-## 4. Names are DNS-1035 labels
+## 4. Names and namespaces
 
-Project, Environment and Service names must match `^[a-z]([-a-z0-9]*[a-z0-9])?$`.
-Environment names become namespace names and Service names become core Service
-names, which must start with a letter. Project names are at most 61 characters
-so `<project>-<x>` can fit in 63.
+Project, Environment and Service names must match
+`^[a-z]([-a-z0-9]*[a-z0-9])?$`, because they become namespace and core Service
+names, which must start with a letter.
 
-The plan's prefix rule allows collisions such as project `acme` with
-environment `acme-prod-staging` and project `acme-prod` with environment
-`acme-prod-staging`. Cluster-wide name uniqueness rejects the second one; this
-is accepted for v1alpha1.
+- A Project owns the namespace with its name. `default`, `kube`, `vyft` and
+  `kube-*` are rejected, since they are system namespaces. Project names are
+  at most 61 characters.
+- An Environment lives in its Project's namespace and owns the namespace
+  `<project>-<environment>`. The project and environment names together must
+  fit in 63 characters; a ValidatingAdmissionPolicy enforces it, since CRD
+  validation cannot see the namespace.
+- A Service lives in its Project's namespace and its instances are named
+  after it, so names are short: `web`, not `shop-web`.
+
+Two Projects can still want the same namespace: project `acme-prod` and
+environment `prod` of project `acme` both map to `acme-prod`. Whichever comes
+second is refused with `NamespaceConflict` and never adopts the namespace (21),
+and the UI backend checks before creating either and answers 409.
 
 ## 5. Image is a repository without tag, including the registry host
 
@@ -88,29 +111,35 @@ Because the Go kind `Service` clashes with core Services, use
 
 ## 9. How the operator writes
 
-- **Objects it creates** (Namespace, Secret, Deployment, Service, HTTPRoute)
-  are written with typed server-side apply, field manager
-  `vyft-operator`, and a controller owner reference.
+- **Objects it creates** (Namespace, Secret, Deployment, Service, HTTPRoute,
+  RoleBinding) are written with typed server-side apply or create/update,
+  field manager `vyft-operator`, and a controller owner reference where the
+  owner is in the same namespace or both are cluster-scoped (21).
 - **Status** is written with server-side apply on the status subresource,
   using an unstructured apply built from the typed status. Fields the operator
   stops setting are removed. Generated apply configurations are not used
   because controller-gen's `applyconfiguration` generator fails on Windows
   paths; this can be revisited.
-- **An Environment's own metadata** (finalizer, owner reference to the Project)
-  is changed with a merge patch with optimistic locking. Server-side apply is
+- **Project, Environment and Service metadata** (finalizers, owner references
+  to the Project) is changed with a merge patch with optimistic locking. Server-side apply is
   avoided here because applying to an object that was just deleted would try
   to create it.
 
-## 10. Environment namespaces
+## 10. Project and Environment namespaces
 
-The namespace gets the `vyft.dev/project` and `vyft.dev/environment` labels and
-a controller owner reference to the Environment. The owner reference lets the
-controller watch its namespaces; the `vyft.dev/namespace` finalizer does the
-actual delete, and is removed only once the namespace is fully gone, so a
-recreated Environment never adopts a terminating namespace.
-
-A namespace that exists without a matching `vyft.dev/environment` label is
-never modified or deleted; the Environment reports `NamespaceConflict`.
+- A Project's namespace gets the `vyft.dev/project` label and a controller
+  owner reference to the Project (both are cluster-scoped).
+- An Environment's namespace gets the `vyft.dev/project` and
+  `vyft.dev/environment` labels and the `vyft.dev/owner-uid` annotation with
+  the Environment's UID (21).
+- The `vyft.dev/namespace` finalizer deletes the namespace and is removed only
+  once it is fully gone, so a recreated Project or Environment never adopts a
+  terminating namespace.
+- A namespace that exists without matching ownership is never modified or
+  deleted; the Project or Environment reports `NamespaceConflict`.
+- Deleting a Project deletes its namespace, which deletes its Environments and
+  Services, and then any Environment namespace still labelled with the
+  Project, before the Project goes away.
 
 ## 11. Secret cache
 
@@ -138,8 +167,9 @@ or when the last attempt failed. There is no polling.
 - **Tag cannot be resolved, an image is already running**: the last good image
   keeps running; phase stays `Running`, `Ready` is false with the resolve
   error; retried every 30 seconds.
-- **Pull secret missing**: phase `Pending`, reason `PullSecretNotFound`;
-  retried every 30 seconds, since Secrets in the operator namespace are not
+- **Pull secret missing, of the wrong type, or not allowed for the Project**:
+  phase `Pending`, reason `PullSecretNotFound`, `PullSecretInvalid` or
+  `PullSecretNotAllowed`; retried every 30 seconds, since user Secrets are not
   watched.
 - **serviceRef output missing**: phase `Pending`, reason `DependencyNotReady`;
   nothing is deployed until it resolves. The `url` output is empty without
@@ -169,9 +199,12 @@ or when the last attempt failed. There is no polling.
 
 The Service controller creates instances only in Environments whose phase is
 `Active`, with `release: {type: track}` and no tag, so they follow the
-Service's tag. Instances get a controller owner reference to the Service.
-Existing instances are never changed. A deleted instance is recreated, because
-every Environment of the project gets one.
+Service's tag. Instances carry the `vyft.dev/project`, `vyft.dev/environment`
+and `vyft.dev/service` labels; the ServiceInstance controller keeps them in
+sync, including on instances created by hand. Deleting a Service deletes its
+instances through the `vyft.dev/instances` finalizer (21). Existing instances
+are never changed. A deleted instance is recreated, because every Environment
+of the project gets one.
 
 ServiceInstance has the short name `si` (`kubectl get si -A`).
 
@@ -181,7 +214,9 @@ ServiceInstance has the short name `si` (`kubectl get si -A`).
   at `/hooks/github`, on every replica, not only the leader. It only writes
   idempotent annotations, so replicas can share traffic.
 - The repository in the unverified body only selects which Services' secrets
-  to try. A request is accepted if any matching Service's secret signed it,
+  to try; each Service's secret is read from its own Project's namespace, and
+  only that Project's instances are requested (by labels, so two Projects
+  with a Service of the same name never affect each other). A request is accepted if any matching Service's secret signed it,
   and only those Services deploy. Requests that no secret verifies, including
   ones for unknown repositories, get 401; matching Services get an
   `InvalidSignature` Warning Event (events.k8s.io).
@@ -239,8 +274,10 @@ without implementation-specific annotations. This replaces the plan's
   them; uninstalling the chart does not delete anyone's projects. Upgrades
   apply them with `kubectl apply --server-side` first.
 - The operator runs as non-root on a distroless image with a read-only root
-  filesystem. Pull and webhook Secrets live in the release namespace, which is
+  filesystem. Shared registry Secrets live in the release namespace, which is
   passed as `--operator-namespace`.
+- `make manifests` also copies the admission policies in `config/policy` into
+  `chart/files/policy`, which the chart installs (22).
 - `webhook.route.enabled` exposes `/hooks/github` through an HTTPRoute on
   `gateway.ref` (or explicit `parentRefs`); without it the receiver is only
   reachable inside the cluster.
@@ -276,3 +313,87 @@ without implementation-specific annotations. This replaces the plan's
 - CI sets up Go so the operator's Nx `lint`, `build` and `test` targets run
   under `nx affected`, and an `operator-e2e` job runs `make chart-lint` and
   `make e2e` on kind for every pull request.
+
+## 21. Ownership across namespaces
+
+Kubernetes does not allow an owner reference from a namespaced object to a
+cluster-scoped one, or across namespaces, so:
+
+- **Environment to its namespace and variables Secret**: labels plus the
+  `vyft.dev/owner-uid` annotation; the Secret dies with the namespace.
+- **Service to its ServiceInstances**: labels plus the `vyft.dev/instances`
+  finalizer, which deletes the instances before the Service goes.
+- **Project to its namespace, Environments and Services**: owner references,
+  which are allowed (cluster-scoped owner).
+
+Lookups go through namespace labels, not names: an instance finds its
+Environment and Service from its namespace's labels.
+
+## 22. Admission policies
+
+Rules CRD validation cannot express ship as ValidatingAdmissionPolicies
+(Kubernetes 1.30+):
+
+- Environments and Services may only be created in a Vyft project namespace.
+- `<project>-<environment>` must fit in 63 characters.
+- ServiceInstances may only be created in a Vyft environment namespace.
+- Only the operator's ServiceAccount may set or change the `vyft.dev/project`
+  and `vyft.dev/environment` labels or the owner UID annotation on namespaces,
+  so nobody can make an arbitrary namespace look like a Vyft one. This one is
+  a chart template, since it names the ServiceAccount.
+
+## 23. Access model
+
+Kubernetes RBAC is the only authorization. The chart ships four
+ClusterRoles, each including the one before:
+
+- `vyft-viewer`: read Vyft resources, pods, logs and events.
+- `vyft-deployer`: plus deploy, promote and scale, through the virtual
+  subresources `serviceinstances/deploy` and `serviceinstances/scale` (verb
+  `update`). Kubernetes does not serve them, but RBAC can grant them, which
+  separates deploying from editing.
+- `vyft-editor`: plus edit Environments, Services, instances, the Project and
+  Secrets.
+- `vyft-admin`: plus create and delete Projects and manage RoleBindings.
+
+A RoleBinding to one of them in a Project's namespace grants it for the whole
+Project: the operator copies such bindings into every Environment namespace
+(labelled `vyft.dev/propagated`, named `vyft-project-<source>`), recreating
+them when the role changes and deleting them with the source. It never
+overwrites a binding it does not manage; it emits a `PropagationConflict`
+event instead. A RoleBinding in an Environment's namespace grants the role
+there only. Project-level actions (rename, delete) are checked in the
+Project's namespace, which RBAC allows for cluster-scoped resources.
+
+The operator holds `bind` on exactly these roles (and `vyft-ui-namespace`), not
+their permissions, so it can only hand out what they contain, and people
+still pass Kubernetes' own escalation checks when they create the source
+binding.
+
+## 24. The UI backend's permissions
+
+The UI backend authorizes every request for the logged-in identity with a
+SubjectAccessReview, then acts with its own ServiceAccount. That account can:
+
+- read and write Vyft resources and read namespaces cluster-wide, and create
+  SubjectAccessReviews;
+- manage Secrets in the release namespace (its login and session Secrets and
+  shared registries);
+- in each Project and Environment namespace only, manage Secrets and read
+  pods, logs and events, through the `vyft-ui` RoleBinding to the
+  `vyft-ui-namespace` ClusterRole that the operator creates there
+  (`--ui-service-account`).
+
+It cannot read Secrets anywhere else or write RBAC.
+
+## 25. Login
+
+The UI backend logs people in with a built-in admin, whose password is
+generated on first start into the Secret `<release>-ui-auth`, or with any
+OpenID Connect provider (Authorization Code with PKCE). Sessions are AES-GCM
+encrypted cookies (HttpOnly, SameSite=Lax, Secure over HTTPS), sealed with
+keys in `<release>-ui-session`; changing the admin password ends admin
+sessions. Cross-origin requests that change state are rejected. OIDC
+usernames and groups are prefixed (`oidc:` by default; never `system:`), so
+they cannot match Kubernetes' built-in identities. The admin is user
+`vyft:admin` in group `vyft:admins`, bound to `vyft-admin` by the chart.
