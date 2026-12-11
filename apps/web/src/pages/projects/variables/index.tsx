@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import * as api from "@/lib/api";
+import { useCan } from "@/lib/auth";
 
 export default function SharedVariables() {
   const { project = "" } = useParams();
@@ -21,10 +22,13 @@ export default function SharedVariables() {
   });
   const { active: activeEnv } = useActiveEnvironment(project);
   const envName = activeEnv?.name ?? "";
+  const can = useCan(project, envName);
+  const canProject = can("project.update");
+  const canEnv = can("environment.update");
 
   const { data: envSecrets = [] } = useQuery({
     ...api.secrets.list(project, envName),
-    enabled: !!project && !!envName,
+    enabled: !!project && !!envName && can("secrets.list"),
   });
 
   const updateProject = useMutation(api.projects.update);
@@ -196,6 +200,7 @@ export default function SharedVariables() {
                     size="icon-sm"
                     variant="ghost"
                     aria-label={`Delete project variable ${v.name}`}
+                    isDisabled={!canProject}
                     className="text-muted-foreground hover:text-destructive"
                     onPress={() => removeProjectVar(v.name)}
                   >
@@ -232,7 +237,7 @@ export default function SharedVariables() {
           <Button
             type="submit"
             size="sm"
-            isDisabled={!projKey.trim() || updateProject.isPending}
+            isDisabled={!canProject || !projKey.trim() || updateProject.isPending}
             data-testid="project-var-add"
           >
             {updateProject.isPending ? (
@@ -252,11 +257,11 @@ export default function SharedVariables() {
         <section className="space-y-3">
           <div>
             <h2 className="text-base font-semibold">
-              Environment variables ({envLabel(activeEnv, project)})
+              Environment variables ({envLabel(activeEnv)})
             </h2>
             <p className="text-xs text-muted-foreground">
               Overrides project variables in namespace{" "}
-              <span className="font-mono">{activeEnv.name}</span>.
+              <span className="font-mono">{activeEnv.status.namespace ?? `${project}-${activeEnv.name}`}</span>.
             </p>
           </div>
 
@@ -279,6 +284,7 @@ export default function SharedVariables() {
                     size="icon-sm"
                     variant="ghost"
                     aria-label={`Delete environment variable ${v.name}`}
+                    isDisabled={!canEnv}
                     className="text-muted-foreground hover:text-destructive"
                     onPress={() => removeEnvVar(v.name)}
                   >
@@ -313,7 +319,7 @@ export default function SharedVariables() {
               type="submit"
               size="sm"
               variant="outline"
-              isDisabled={!envKey.trim() || updateEnv.isPending}
+              isDisabled={!canEnv || !envKey.trim() || updateEnv.isPending}
             >
               {updateEnv.isPending ? (
                 <LoaderIcon className="size-3.5 animate-spin" />
@@ -329,15 +335,15 @@ export default function SharedVariables() {
       <Separator />
 
       {/* Environment Secrets */}
-      {activeEnv && (
+      {activeEnv && can("secrets.list") && (
         <section className="space-y-3">
           <div>
             <h2 className="text-base font-semibold">
-              Secrets ({envLabel(activeEnv, project)})
+              Secrets ({envLabel(activeEnv)})
             </h2>
             <p className="text-xs text-muted-foreground">
               Write-only Kubernetes Secrets in{" "}
-              <span className="font-mono">{activeEnv.name}</span> that services
+              <span className="font-mono">{activeEnv.status.namespace ?? `${project}-${activeEnv.name}`}</span> that services
               can reference via <span className="font-mono">secretRef</span>.
             </p>
           </div>
@@ -366,6 +372,7 @@ export default function SharedVariables() {
                     size="icon-sm"
                     variant="ghost"
                     aria-label={`Delete secret ${s.name}`}
+                    isDisabled={!can("secrets.manage")}
                     className="text-muted-foreground hover:text-destructive"
                     onPress={() =>
                       deleteSecret.mutate(
@@ -426,6 +433,7 @@ export default function SharedVariables() {
               variant="outline"
               className="col-span-2"
               isDisabled={
+                !can("secrets.manage") ||
                 !secName.trim() ||
                 !secKey.trim() ||
                 !secVal ||

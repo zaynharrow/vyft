@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import * as observability from "./observability";
+import { subscribe } from "./stream";
 import type { ServiceEvent } from "./types";
 
 // Opens an SSE subscription for live Kubernetes events on a ServiceInstance
@@ -15,11 +16,9 @@ export function useServiceEventsStream(
   useEffect(() => {
     if (!project || !env || !service) return;
     const url = `/api/sse/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/services/${encodeURIComponent(service)}/events`;
-    const es = new EventSource(url);
-
-    es.onmessage = (msg) => {
+    return subscribe(url, queryClient, (data) => {
       try {
-        const incoming: ServiceEvent = JSON.parse(msg.data);
+        const incoming: ServiceEvent = JSON.parse(data);
         const key = observability.events(project, env, service).queryKey;
         queryClient.setQueryData<ServiceEvent[]>(key, (prev) => {
           const list = prev ?? [];
@@ -34,8 +33,6 @@ export function useServiceEventsStream(
       } catch {
         // ignore malformed frames
       }
-    };
-
-    return () => es.close();
+    });
   }, [project, env, service, queryClient]);
 }

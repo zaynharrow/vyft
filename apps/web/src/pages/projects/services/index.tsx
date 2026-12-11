@@ -45,6 +45,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipTrigger } from "@/components/ui/tooltip";
 import * as api from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { useEnvStatusStream } from "@/lib/api/status-stream";
 
 const ServiceDrawer = lazy(() =>
@@ -100,6 +101,7 @@ function ServicesCanvas() {
   const { active: activeEnv, environments } = useActiveEnvironment(project);
   const envName = activeEnv?.name ?? "";
   const promoteSource = environments.find((e) => e.name !== envName) ?? null;
+  const can = useCan(project, envName);
 
   const [selectedService, setSelectedService] = useState<string | null>(null);
   const [creatingService, setCreatingService] = useState(false);
@@ -190,7 +192,7 @@ function ServicesCanvas() {
         ),
       );
       toast.success(
-        `Promoted ${services.length} ${services.length === 1 ? "service" : "services"} from ${envLabel(promoteSource, project)}`,
+        `Promoted ${services.length} ${services.length === 1 ? "service" : "services"} from ${envLabel(promoteSource)}`,
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Promote failed");
@@ -365,18 +367,22 @@ function ServicesCanvas() {
           <div className="text-center space-y-1">
             <p className="text-sm font-medium">No services yet</p>
             <p className="text-xs text-muted-foreground">
-              Deploy a container service to get started in this project.
+              {can("services.create")
+                ? "Deploy a container service to get started in this project."
+                : "Nothing is deployed in this project yet."}
             </p>
           </div>
-          <Button
-            size="sm"
-            className="pointer-events-auto gap-1.5"
-            onPress={openCreate}
-            data-testid="service.canvas.add"
-          >
-            <Plus className="size-3.5" weight="regular" />
-            Add service
-          </Button>
+          {can("services.create") && (
+            <Button
+              size="sm"
+              className="pointer-events-auto gap-1.5"
+              onPress={openCreate}
+              data-testid="service.canvas.add"
+            >
+              <Plus className="size-3.5" weight="regular" />
+              Add service
+            </Button>
+          )}
         </div>
       )}
 
@@ -385,6 +391,7 @@ function ServicesCanvas() {
           {headerActionsEl &&
             createPortal(
               <>
+                {can("services.create") && (
                 <button
                   type="button"
                   onClick={openCreate}
@@ -395,7 +402,8 @@ function ServicesCanvas() {
                   <Plus className="size-3.5" weight="regular" />
                   <span>New</span>
                 </button>
-                {promoteSource && (
+                )}
+                {promoteSource && can("instances.deploy") && (
                   <button
                     type="button"
                     disabled={promotingAll}
@@ -411,6 +419,7 @@ function ServicesCanvas() {
                     <span>Promote</span>
                   </button>
                 )}
+                {can("instances.deploy") && (
                 <button
                   type="button"
                   disabled={deployingAll}
@@ -421,6 +430,7 @@ function ServicesCanvas() {
                   {deployingAll && <CircleNotch className="size-3 animate-spin" />}
                   <span>Deploy</span>
                 </button>
+                )}
               </>,
               headerActionsEl,
             )}
@@ -522,11 +532,15 @@ function ServicesCanvas() {
               setDrawerKey((k) => k + 1);
               setNodeMenu(null);
             }}
-            onDelete={() => {
-              removeService.mutate({ project, service: nodeMenu.nodeId });
-              if (selectedService === nodeMenu.nodeId) setSelectedService(null);
-              setNodeMenu(null);
-            }}
+            onDelete={
+              can("services.delete")
+                ? () => {
+                    removeService.mutate({ project, service: nodeMenu.nodeId });
+                    if (selectedService === nodeMenu.nodeId) setSelectedService(null);
+                    setNodeMenu(null);
+                  }
+                : undefined
+            }
           />
         </Suspense>
       )}

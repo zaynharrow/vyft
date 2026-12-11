@@ -1,3 +1,5 @@
+export * as auth from "./auth";
+export * as capabilities from "./capabilities";
 export * as environments from "./environments";
 export { ApiError } from "./errors";
 export * as instances from "./instances";

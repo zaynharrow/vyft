@@ -52,7 +52,11 @@ export interface ProjectSpec {
   variables?: EnvVar[];
 }
 
+export type ProjectPhase = "Pending" | "Active" | "Terminating";
+
 export interface ProjectStatus {
+  namespace?: string;
+  phase?: ProjectPhase;
   environments?: string[];
   conditions?: Condition[];
   observedGeneration?: number;
@@ -68,7 +72,6 @@ export interface Project {
 export type EnvironmentPhase = "Pending" | "Active" | "Terminating";
 
 export interface EnvironmentSpec {
-  project: string;
   displayName?: string;
   variables?: EnvVar[];
 }
@@ -99,11 +102,18 @@ export interface Trigger {
   config: TriggerConfig;
 }
 
+export type RegistryScope = "Project" | "Cluster";
+
+export interface PullSecretRef {
+  name: string;
+  scope?: RegistryScope;
+}
+
 export interface SourceConfig {
   repo: string;
   image: string;
   tag?: string;
-  pullSecretName?: string;
+  pullSecret?: PullSecretRef;
 }
 
 export interface Source {
@@ -118,7 +128,6 @@ export interface HealthCheck {
 }
 
 export interface ServiceSpec {
-  project: string;
   displayName?: string;
   source: Source;
   port: number;
@@ -193,6 +202,7 @@ export interface ServiceInstance {
   name: string;
   namespace: string;
   createdAt: string;
+  lastActor?: string;
   spec: ServiceInstanceSpec;
   status: ServiceInstanceStatus;
 }
@@ -201,7 +211,51 @@ export interface Registry {
   name: string;
   server: string;
   username: string;
+  /** Projects allowed to use a shared registry; empty means all. */
+  projects?: string[];
   createdAt: string;
+}
+
+export interface AvailableRegistry {
+  name: string;
+  scope: RegistryScope;
+  server: string;
+}
+
+export type LoginMethod = "admin" | "oidc";
+
+export interface AuthProviders {
+  admin: boolean;
+  oidc?: { name: string; loginUrl: string };
+}
+
+export type GlobalCapability = "projects.create" | "registries.manage";
+
+export type ProjectCapability =
+  | "project.update"
+  | "project.delete"
+  | "environments.create"
+  | "environments.delete"
+  | "services.create"
+  | "services.update"
+  | "services.delete"
+  | "registries.manage"
+  | "environment.update"
+  | "instances.deploy"
+  | "instances.scale"
+  | "instances.update"
+  | "secrets.list"
+  | "secrets.manage"
+  | "logs.read";
+
+export interface Me {
+  user: string;
+  name?: string;
+  email?: string;
+  method: LoginMethod;
+  groups: string[];
+  expiresAt: string;
+  capabilities: Partial<Record<GlobalCapability, boolean>>;
 }
 
 export interface EnvSecret {

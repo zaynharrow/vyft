@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import * as instances from "./instances";
+import { subscribe } from "./stream";
 import type { ServiceInstance, ServiceInstanceStatus } from "./types";
 
 // Opens an SSE subscription for an Environment's ServiceInstance statuses and
@@ -11,13 +12,9 @@ export function useEnvStatusStream(project: string, env: string) {
   useEffect(() => {
     if (!project || !env) return;
     const url = `/api/sse/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/status`;
-    const es = new EventSource(url);
-
-    es.onmessage = (event) => {
+    return subscribe(url, queryClient, (data) => {
       try {
-        const statuses: Record<string, ServiceInstanceStatus> = JSON.parse(
-          event.data,
-        );
+        const statuses: Record<string, ServiceInstanceStatus> = JSON.parse(data);
         const queryKey = instances.list(project, env).queryKey;
         const prev = queryClient.getQueryData<ServiceInstance[]>(queryKey);
         if (!prev) return;
@@ -41,8 +38,6 @@ export function useEnvStatusStream(project: string, env: string) {
       } catch {
         // ignore malformed frames
       }
-    };
-
-    return () => es.close();
+    });
   }, [project, env, queryClient]);
 }

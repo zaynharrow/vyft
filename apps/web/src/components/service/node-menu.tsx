@@ -20,7 +20,8 @@ export function NodeContextMenu({
   y: number;
   onOpen: () => void;
   onOpenTab: (tab: "logs" | "events" | "settings") => void;
-  onDelete: () => void;
+  /** Omitted when the user may not delete the service. */
+  onDelete?: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -103,15 +104,19 @@ export function NodeContextMenu({
         <SettingsIcon className="size-3.5" />
         Settings
       </MenuItem>
-      <div className="my-1 h-px bg-border" />
-      <MenuItem
-        onClick={onDelete}
-        variant="danger"
-        testId="service.node-menu.delete"
-      >
-        <Trash2Icon className="size-3.5" />
-        Delete
-      </MenuItem>
+      {onDelete && (
+        <>
+          <div className="my-1 h-px bg-border" />
+          <MenuItem
+            onClick={onDelete}
+            variant="danger"
+            testId="service.node-menu.delete"
+          >
+            <Trash2Icon className="size-3.5" />
+            Delete
+          </MenuItem>
+        </>
+      )}
     </div>
   );
 }

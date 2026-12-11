@@ -29,38 +29,36 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { NoAccess } from "@/components/no-access";
 import * as api from "@/lib/api";
+import { useCan } from "@/lib/auth";
 
-export function envSlug(envName: string, project: string): string {
-  const prefix = `${project}-`;
-  return envName.startsWith(prefix) ? envName.slice(prefix.length) : envName;
-}
-
-export function envPath(project: string, slug: string, page = "services") {
-  return `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(slug)}/${page}`;
+export function envPath(project: string, env: string, page = "services") {
+  return `/projects/${encodeURIComponent(project)}/environments/${encodeURIComponent(env)}/${page}`;
 }
 
 export function useActiveEnvironment(project: string) {
-  const { env: slug } = useParams();
+  const { env: current } = useParams();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const {
     data: environments = [],
     isSuccess,
     isFetching,
+    isError,
   } = useQuery({
     ...api.environments.list(project),
     enabled: !!project,
   });
 
-  const active = environments.find((e) => envSlug(e.name, project) === slug);
+  const active = environments.find((e) => e.name === current);
 
   const setActive = (envName: string) => {
-    const page = slug ? pathname.split("/").slice(5).join("/") : "";
-    navigate(envPath(project, envSlug(envName, project), page || "services"));
+    const page = current ? pathname.split("/").slice(5).join("/") : "";
+    navigate(envPath(project, envName, page || "services"));
   };
 
-  return { environments, active, setActive, isSuccess, isFetching };
+  return { environments, active, setActive, isSuccess, isFetching, isError };
 }
 
 export function EnvironmentRedirect({
@@ -71,17 +69,13 @@ export function EnvironmentRedirect({
   children?: React.ReactNode;
 }) {
   const { project = "" } = useParams();
-  const { environments, isSuccess } = useActiveEnvironment(project);
+  const { environments, isSuccess, isError } = useActiveEnvironment(project);
 
+  if (isError) return <NoAccess project={project} />;
   if (!isSuccess) return null;
   const first = environments[0];
   if (first) {
-    return (
-      <Navigate
-        to={envPath(project, envSlug(first.name, project), page)}
-        replace
-      />
-    );
+    return <Navigate to={envPath(project, first.name, page)} replace />;
   }
   return children;
 }
@@ -89,8 +83,9 @@ export function EnvironmentRedirect({
 export function EnvironmentGuard() {
   const { project = "" } = useParams();
   const { pathname } = useLocation();
-  const { active, isSuccess, isFetching } = useActiveEnvironment(project);
+  const { active, isSuccess, isFetching, isError } = useActiveEnvironment(project);
 
+  if (isError) return <NoAccess project={project} />;
   if (!isSuccess) return null;
   if (!active && isFetching) return null;
   if (!active) {
@@ -105,14 +100,15 @@ export function EnvironmentGuard() {
   return <Outlet />;
 }
 
-export function envLabel(env: api.Environment, project: string): string {
-  return env.spec.displayName || envSlug(env.name, project);
+export function envLabel(env: api.Environment): string {
+  return env.spec.displayName || env.name;
 }
 
 export function EnvironmentSwitcher() {
   const { project = "", env } = useParams();
   const { environments, active, setActive, isSuccess } =
     useActiveEnvironment(project);
+  const can = useCan(project);
   const [dialogOpen, setDialogOpen] = useState(false);
 
   if (!project || !isSuccess) return null;
@@ -130,7 +126,7 @@ export function EnvironmentSwitcher() {
           className="h-7 gap-1 px-1.5 text-[13px] font-normal text-muted-foreground hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.06]"
           data-testid="env-switcher"
         >
-          <span>{active ? envLabel(active, project) : "No environment"}</span>
+          <span>{active ? envLabel(active) : "No environment"}</span>
           <CaretDown
             className="size-2.5 text-muted-foreground/55"
             weight="bold"
@@ -148,7 +144,7 @@ export function EnvironmentSwitcher() {
             {environments.map((env) => (
               <DropdownMenuItem
                 key={env.name}
-                textValue={envLabel(env, project)}
+                textValue={envLabel(env)}
                 onAction={() => setActive(env.name)}
                 className="gap-2 p-2"
                 data-testid={`env-option-${env.name}`}
@@ -158,7 +154,7 @@ export function EnvironmentSwitcher() {
                   weight="regular"
                 />
                 <span className="flex-1 truncate">
-                  {envLabel(env, project)}
+                  {envLabel(env)}
                 </span>
                 {env.status.phase && (
                   <span className="text-[10px] text-muted-foreground">
@@ -168,7 +164,8 @@ export function EnvironmentSwitcher() {
               </DropdownMenuItem>
             ))}
           </DropdownMenuGroup>
-          <DropdownMenuSeparator />
+          {can("environments.create") && <DropdownMenuSeparator />}
+          {can("environments.create") && (
           <DropdownMenuItem
             textValue="New environment"
             className="gap-2 p-2"
@@ -180,6 +177,7 @@ export function EnvironmentSwitcher() {
               New environment
             </span>
           </DropdownMenuItem>
+          )}
         </DropdownMenu>
       </DropdownMenuTrigger>
 

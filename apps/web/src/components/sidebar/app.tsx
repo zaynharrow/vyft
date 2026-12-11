@@ -14,6 +14,7 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { useGlobalCan } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
 export function AppSidebar({
@@ -23,6 +24,7 @@ export function AppSidebar({
   const { project, env } = useParams();
   const { pathname } = useLocation();
   const { setOpenMobile } = useSidebar();
+  const canGlobal = useGlobalCan();
 
   useEffect(() => {
     setOpenMobile(false);
@@ -99,7 +101,7 @@ export function AppSidebar({
             </SidebarMenu>
           </SidebarGroup>
         )}
-        {!project && (
+        {!project && canGlobal("registries.manage") && (
           <SidebarGroup className="px-1.5 py-1">
             <SidebarGroupLabel>Manage</SidebarGroupLabel>
             <SidebarMenu>

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import * as api from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
 const POLL_INTERVAL_MS = 2_500;
@@ -78,9 +79,10 @@ export function LogsPanel({
   const [isFollowing, setIsFollowing] = useState(true);
   const [copied, setCopied] = useState(false);
 
+  const can = useCan(project, env);
   const tail = useQuery({
     ...api.observability.logs(project, env, service),
-    enabled: !!project && !!env && !!service,
+    enabled: !!project && !!env && !!service && can("logs.read"),
     refetchInterval: live ? POLL_INTERVAL_MS : false,
   });
 
@@ -153,7 +155,11 @@ export function LogsPanel({
         </button>
       )}
 
-      {tail.isLoading ? (
+      {!can("logs.read") ? (
+        <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+          You don't have permission to read logs here.
+        </div>
+      ) : tail.isLoading ? (
         <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
           Loading logs...
         </div>

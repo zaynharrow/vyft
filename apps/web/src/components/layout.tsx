@@ -3,6 +3,7 @@ import { Link, Outlet, useParams } from "react-router";
 import { EnvironmentSwitcher } from "@/components/project/env-switcher";
 import { ProjectSwitcher } from "@/components/project/switcher";
 import { AppSidebar } from "@/components/sidebar/app";
+import { UserMenu } from "@/components/user-menu";
 import {
   SidebarInset,
   SidebarProvider,
@@ -68,7 +69,10 @@ function LayoutHeader({
         {project && <ProjectSwitcher />}
         {project && <EnvironmentSwitcher />}
       </div>
-      <div ref={actionsRef} className="flex items-center gap-1 pr-3 shrink-0" />
+      <div ref={actionsRef} className="flex items-center gap-1 shrink-0" />
+      <div className="flex items-center pl-1 pr-3 shrink-0">
+        <UserMenu />
+      </div>
     </header>
   );
 }

@@ -6,10 +6,13 @@ import { CreateProjectDialog } from "@/components/project/create";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import * as api from "@/lib/api";
+import { useGlobalCan } from "@/lib/auth";
 
 export default function Projects() {
   const { data: projectList, isLoading } = useQuery(api.projects.list());
   const [dialogOpen, setDialogOpen] = useState(false);
+  const canGlobal = useGlobalCan();
+  const canCreate = canGlobal("projects.create");
 
   const hasItems = !!projectList && projectList.length > 0;
 
@@ -17,7 +20,7 @@ export default function Projects() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Projects</h1>
-        {(isLoading || hasItems) && (
+        {canCreate && (isLoading || hasItems) && (
           <Button
             size="sm"
             onPress={() => setDialogOpen(true)}
@@ -55,18 +58,22 @@ export default function Projects() {
           </div>
           <div className="text-center space-y-1">
             <p className="text-sm font-medium">No projects yet</p>
-            <p className="text-xs text-muted-foreground">
-              Get started by creating your first project.
+            <p className="text-xs text-muted-foreground" data-testid="projects-empty">
+              {canCreate
+                ? "Get started by creating your first project."
+                : "You don't have access to any project yet. Ask an admin to grant you a role."}
             </p>
           </div>
-          <Button
-            size="sm"
-            onPress={() => setDialogOpen(true)}
-            data-testid="project-create-button"
-          >
-            <PlusIcon />
-            Create project
-          </Button>
+          {canCreate && (
+            <Button
+              size="sm"
+              onPress={() => setDialogOpen(true)}
+              data-testid="project-create-button"
+            >
+              <PlusIcon />
+              Create project
+            </Button>
+          )}
         </div>
       )}
 

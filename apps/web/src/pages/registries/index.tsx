@@ -35,17 +35,38 @@ import * as api from "@/lib/api";
 import { type RegistryPreset, registryPresets } from "@/lib/registry-presets";
 
 export default function GlobalRegistries() {
-  const { data: registryList, isLoading } = useQuery(api.registries.list());
+  return (
+    <RegistryList
+      title={<h1 className="text-2xl font-semibold">Registries</h1>}
+      description="Shared image pull secrets in the operator namespace. Limit one to some projects when you add it."
+    />
+  );
+}
+
+/**
+ * Registry credentials: shared ones, or with project those of one project,
+ * stored in its namespace.
+ */
+export function RegistryList({
+  project,
+  title,
+  description,
+}: {
+  project?: string;
+  title: React.ReactNode;
+  description: string;
+}) {
+  const shared = useQuery({ ...api.registries.list(), enabled: !project });
+  const own = useQuery({ ...api.registries.listForProject(project ?? ""), enabled: !!project });
+  const { data: registryList, isLoading } = project ? own : shared;
   const [dialogOpen, setDialogOpen] = useState(false);
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold">Registries</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Image pull secrets stored in the operator namespace.
-          </p>
+          {title}
+          <p className="text-sm text-muted-foreground mt-1">{description}</p>
         </div>
         <Button
           size="sm"
@@ -71,20 +92,26 @@ export default function GlobalRegistries() {
       ) : (
         <List>
           {registryList.map((reg) => (
-            <RegistryRow key={reg.name} registry={reg} />
+            <RegistryRow key={reg.name} registry={reg} project={project} />
           ))}
         </List>
       )}
 
-      <AddRegistryDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+      <AddRegistryDialog open={dialogOpen} onOpenChange={setDialogOpen} project={project} />
     </div>
   );
 }
 
-function RegistryRow({ registry }: { registry: api.Registry }) {
+function RegistryRow({ registry, project }: { registry: api.Registry; project?: string }) {
   const preset = registryPresets.find((p) => p.id === registry.name);
   const Icon = preset?.icon;
-  const deleteRegistry = useMutation(api.registries.remove);
+  const deleteShared = useMutation(api.registries.remove);
+  const deleteOwn = useMutation(api.registries.removeForProject);
+  const deleteRegistry = {
+    isPending: deleteShared.isPending || deleteOwn.isPending,
+    mutate: (name: string, opts: { onSuccess: () => void; onError: (err: Error) => void }) =>
+      project ? deleteOwn.mutate({ project, name }, opts) : deleteShared.mutate(name, opts),
+  };
 
   return (
     <ListItem data-testid="registry-row" data-name={registry.name}>
@@ -98,6 +125,7 @@ function RegistryRow({ registry }: { registry: api.Registry }) {
         <ListDescription className="font-mono">
           {registry.server}
           {registry.username ? ` · ${registry.username}` : ""}
+          {registry.projects?.length ? ` · only ${registry.projects.join(", ")}` : ""}
         </ListDescription>
       </ListContent>
       <ListAction className="sm:opacity-0 sm:group-hover/list-item:opacity-100 sm:group-focus-within/list-item:opacity-100 transition-opacity">
@@ -130,9 +158,11 @@ function RegistryRow({ registry }: { registry: api.Registry }) {
 function AddRegistryDialog({
   open,
   onOpenChange,
+  project,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  project?: string;
 }) {
   const [step, setStep] = useState<string>("picker");
   const preset =
@@ -152,6 +182,7 @@ function AddRegistryDialog({
       {preset ? (
         <RegistryForm
           preset={preset}
+          project={project}
           onBack={() => setStep("picker")}
           onSuccess={() => onOpenChange(false)}
         />
@@ -195,14 +226,17 @@ interface RegistryFormValues {
   customServer: string;
   username: string;
   password: string;
+  projects: string;
 }
 
 function RegistryForm({
   preset,
+  project,
   onBack,
   onSuccess,
 }: {
   preset: RegistryPreset;
+  project?: string;
   onBack: () => void;
   onSuccess: () => void;
 }) {
@@ -217,29 +251,37 @@ function RegistryForm({
       customServer: "",
       username: "",
       password: "",
+      projects: "",
     },
     mode: "onSubmit",
     reValidateMode: "onChange",
   });
   const showError = (field: keyof RegistryFormValues): boolean =>
     isSubmitted && !!errors[field];
-  const createRegistry = useMutation(api.registries.create);
+  const createShared = useMutation(api.registries.create);
+  const createOwn = useMutation(api.registries.createForProject);
+  const createRegistry = project ? createOwn : createShared;
 
   const onSubmit = handleSubmit((data) => {
-    createRegistry.mutate(
-      {
-        name: isCustom ? data.customName.trim().toLowerCase() : preset.id,
-        server: isCustom ? data.customServer.trim() : preset.url,
-        username: data.username.trim(),
-        password: data.password,
+    const args = {
+      name: isCustom ? data.customName.trim().toLowerCase() : preset.id,
+      server: isCustom ? data.customServer.trim() : preset.url,
+      username: data.username.trim(),
+      password: data.password,
+    };
+    const projects = data.projects
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const request = project
+      ? createOwn.mutateAsync({ ...args, project })
+      : createShared.mutateAsync({ ...args, projects });
+    request.then(
+      () => {
+        toast.success("Registry added");
+        onSuccess();
       },
-      {
-        onSuccess: () => {
-          toast.success("Registry added");
-          onSuccess();
-        },
-        onError: (err: Error) => toast.error(err.message),
-      },
+      () => {},
     );
   });
 
@@ -325,6 +367,21 @@ function RegistryForm({
           />
           {showError("password") && <FieldError errors={[errors.password]} />}
         </Field>
+        {!project && (
+          <Field>
+            <FieldLabel htmlFor="registry-projects">Allowed projects</FieldLabel>
+            <Input
+              id="registry-projects"
+              {...register("projects")}
+              placeholder="All projects"
+              className="font-mono"
+              data-testid="registry-form-projects"
+            />
+            <p className="text-[11px] text-muted-foreground">
+              Comma separated. Leave empty to let every project use it.
+            </p>
+          </Field>
+        )}
       </div>
 
       <DialogFooter className="px-6 py-4 border-t mx-0 mb-0 rounded-none">

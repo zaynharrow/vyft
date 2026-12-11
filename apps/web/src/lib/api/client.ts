@@ -19,6 +19,18 @@ function toErrorCode(value: unknown): ErrorCode {
   }
 }
 
+type UnauthorizedHandler = () => void;
+
+let onUnauthorized: UnauthorizedHandler | undefined;
+
+/**
+ * Registers what happens when the session has expired: a 401 from any API
+ * call outside /auth.
+ */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler) {
+  onUnauthorized = handler;
+}
+
 async function sendRequest(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (init?.body && !headers.has("Content-Type")) {
@@ -39,7 +51,10 @@ async function sendRequest(path: string, init?: RequestInit): Promise<Response> 
     } catch {
       // non-JSON error body
     }
-    throw new ApiError(code, message);
+    if (res.status === 401 && !path.startsWith("/auth/")) {
+      onUnauthorized?.();
+    }
+    throw new ApiError(code, message, res.status);
   }
   return res;
 }

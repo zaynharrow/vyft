@@ -11,6 +11,8 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import * as api from "@/lib/api";
+import { useCan } from "@/lib/auth";
+import { RegistryList } from "@/pages/registries/index";
 
 const triggerClasses =
   "after:!hidden data-selected:bg-accent data-selected:text-foreground rounded-md";
@@ -56,6 +58,7 @@ function GeneralTab() {
   const updateProject = useMutation(api.projects.update);
   const deleteProject = useMutation(api.projects.remove);
   const deleteEnv = useMutation(api.environments.remove);
+  const can = useCan(project);
 
   return (
     <div className="space-y-8">
@@ -97,12 +100,14 @@ function GeneralTab() {
             <Input
               value={displayName}
               onChange={(e) => setDraftName(e.target.value)}
+              disabled={!can("project.update")}
             />
           </Field>
           <Button
             type="submit"
             size="sm"
             isDisabled={
+              !can("project.update") ||
               !projectData ||
               displayName.trim() === currentLabel ||
               !displayName.trim() ||
@@ -134,12 +139,13 @@ function GeneralTab() {
               >
                 <div>
                   <p className="text-sm font-medium">
-                    {envLabel(env, project)}
+                    {envLabel(env)}
                   </p>
                   <p className="font-mono text-xs text-muted-foreground">
                     {env.name} · {env.status.phase ?? "Pending"}
                   </p>
                 </div>
+                {can("environments.delete") && (
                 <Button
                   size="icon-sm"
                   variant="ghost"
@@ -163,12 +169,14 @@ function GeneralTab() {
                 >
                   <Trash2Icon className="size-3.5" />
                 </Button>
+                )}
               </div>
             ))
           )}
         </div>
       </Section>
 
+      {can("project.delete") && (
       <DangerZone
         title="Delete project"
         description="Permanently delete this project and all of its environments, services, and namespaces."
@@ -183,7 +191,27 @@ function GeneralTab() {
         confirmDescription="This will permanently delete this project and cascade-delete all environments, services, and Kubernetes namespaces."
         confirmInput={project}
       />
+      )}
     </div>
+  );
+}
+
+function RegistriesTab() {
+  const { project = "" } = useParams<{ project: string }>();
+  const can = useCan(project);
+  if (!can("registries.manage")) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        You need the editor role in this project to manage its registries.
+      </p>
+    );
+  }
+  return (
+    <RegistryList
+      project={project}
+      title={<h2 className="text-base font-semibold">Registries</h2>}
+      description="Image pull secrets for this project's services, stored in its namespace. Shared registries are managed by admins."
+    />
   );
 }
 
@@ -212,12 +240,18 @@ export default function Settings() {
           <TabsTrigger id="general" className={triggerClasses}>
             General
           </TabsTrigger>
+          <TabsTrigger id="registries" className={triggerClasses}>
+            Registries
+          </TabsTrigger>
         </TabsList>
       </div>
       <ScrollArea className="flex-1 min-w-0">
         <div className="pt-26 px-8 pb-8">
           <TabsContent id="general">
             <GeneralTab />
+          </TabsContent>
+          <TabsContent id="registries">
+            <RegistriesTab />
           </TabsContent>
         </div>
       </ScrollArea>

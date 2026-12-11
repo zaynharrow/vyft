@@ -13,6 +13,8 @@ import {
   EnvironmentGuard,
   EnvironmentRedirect,
 } from "./components/project/env-switcher";
+import { RequireAuth } from "./lib/auth";
+import Login from "./pages/login/index";
 import Projects from "./pages/projects/index";
 import Services from "./pages/projects/services/index";
 import ProjectSettings from "./pages/projects/settings/index";
@@ -25,7 +27,14 @@ function AppRoutes() {
   return (
     <RouterProvider navigate={navigate} useHref={useHref}>
       <Routes>
-        <Route element={<Layout />}>
+        <Route path="/login" element={<Login />} />
+        <Route
+          element={
+            <RequireAuth>
+              <Layout />
+            </RequireAuth>
+          }
+        >
           <Route element={<PageContainer />}>
             <Route path="/" element={<Projects />} />
             <Route path="/projects" element={<Projects />} />

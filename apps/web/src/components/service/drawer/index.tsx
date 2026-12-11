@@ -10,6 +10,8 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { envLabel } from "@/components/project/env-switcher";
+import { PullSecretSelect } from "@/components/service/pull-secret-select";
+import { useCan } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { DangerZone } from "@/components/ui/danger-zone";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -80,7 +82,6 @@ function CreateServiceDrawer({
   onClose: () => void;
   onCreated: () => void;
 }) {
-  const { data: registries = [] } = useQuery(api.registries.list());
   const createService = useMutation(api.services.create);
 
   const [name, setName] = useState("");
@@ -88,7 +89,7 @@ function CreateServiceDrawer({
   const [repo, setRepo] = useState("");
   const [image, setImage] = useState("");
   const [tag, setTag] = useState("latest");
-  const [pullSecretName, setPullSecretName] = useState("");
+  const [pullSecret, setPullSecret] = useState<api.PullSecretRef>();
   const [port, setPort] = useState("8080");
   const [healthPath, setHealthPath] = useState("");
   const [replicas, setReplicas] = useState("1");
@@ -118,7 +119,7 @@ function CreateServiceDrawer({
             repo: repo.trim(),
             image: image.trim(),
             tag: tag.trim() || "latest",
-            pullSecretName: pullSecretName || undefined,
+            pullSecret,
           },
         },
       });
@@ -149,9 +150,6 @@ function CreateServiceDrawer({
                 autoFocus
                 data-testid="service-name-input"
               />
-              <p className="text-[11px] text-muted-foreground">
-                Stored in Kubernetes as <span className="font-mono">{project}-{name || "<name>"}</span>.
-              </p>
             </Field>
             <Field>
               <FieldLabel className="text-xs">Display name</FieldLabel>
@@ -194,23 +192,7 @@ function CreateServiceDrawer({
                 />
               </Field>
             </div>
-            {registries.length > 0 && (
-              <Field>
-                <FieldLabel className="text-xs">Pull secret (optional)</FieldLabel>
-                <select
-                  value={pullSecretName}
-                  onChange={(e) => setPullSecretName(e.target.value)}
-                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-                >
-                  <option value="">None (public image)</option>
-                  {registries.map((r) => (
-                    <option key={r.name} value={r.name}>
-                      {r.name} ({r.server})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
+            <PullSecretSelect project={project} value={pullSecret} onChange={setPullSecret} />
             <Separator />
             <div className="grid grid-cols-3 gap-3">
               <Field>
@@ -300,7 +282,7 @@ function InspectServiceDrawer({
 
   const title = service?.spec.displayName || serviceName;
   const activeEnv = environments.find((e) => e.name === env);
-  const envDisplay = activeEnv ? envLabel(activeEnv, project) : env;
+  const envDisplay = activeEnv ? envLabel(activeEnv) : env;
   const phase = instance?.status.phase ?? "Pending";
   const readyCount = instance?.status.readyReplicas ?? 0;
   const desiredCount = instance?.spec.replicas ?? service?.spec.replicas ?? 1;
@@ -570,18 +552,17 @@ function SettingsTab({
   otherServices: api.Service[];
   onDeleted: () => void;
 }) {
-  const { data: registries = [] } = useQuery(api.registries.list());
+  const { data: registries = [] } = useQuery(api.registries.available(project));
   const updateService = useMutation(api.services.update);
   const deleteService = useMutation(api.services.remove);
+  const can = useCan(project, env);
 
   // Service default fields
   const [displayName, setDisplayName] = useState(service.spec.displayName ?? "");
   const [repo, setRepo] = useState(service.spec.source.config.repo);
   const [image, setImage] = useState(service.spec.source.config.image);
   const [tag, setTag] = useState(service.spec.source.config.tag ?? "latest");
-  const [pullSecretName, setPullSecretName] = useState(
-    service.spec.source.config.pullSecretName ?? "",
-  );
+  const [pullSecret, setPullSecret] = useState(service.spec.source.config.pullSecret);
   const [port, setPort] = useState(String(service.spec.port));
   const [replicas, setReplicas] = useState(String(service.spec.replicas ?? 1));
   const [healthPath, setHealthPath] = useState(service.spec.healthCheck?.path ?? "");
@@ -616,7 +597,7 @@ function SettingsTab({
             repo: repo.trim(),
             image: image.trim(),
             tag: tag.trim() || "latest",
-            pullSecretName: pullSecretName || undefined,
+            pullSecret,
           },
         },
         env: svcEnv,
@@ -642,7 +623,7 @@ function SettingsTab({
           <Button
             size="sm"
             className="h-7.5 px-3 text-xs shrink-0"
-            isDisabled={updateService.isPending}
+            isDisabled={updateService.isPending || !can("services.update")}
             onPress={saveService}
             data-testid="service-settings-save"
           >
@@ -692,23 +673,13 @@ function SettingsTab({
                 className="h-8 font-mono text-xs"
               />
             </Field>
-            {registries.length > 0 && (
-              <Field className="sm:col-span-4">
-                <FieldLabel className="text-xs text-muted-foreground">Pull secret</FieldLabel>
-                <select
-                  value={pullSecretName}
-                  onChange={(e) => setPullSecretName(e.target.value)}
-                  className="h-8 w-full rounded-md border bg-background px-2.5 text-xs"
-                >
-                  <option value="">None (public)</option>
-                  {registries.map((r) => (
-                    <option key={r.name} value={r.name}>
-                      {r.name} ({r.server})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
+            <PullSecretSelect
+              project={project}
+              value={pullSecret}
+              onChange={setPullSecret}
+              compact
+              className="sm:col-span-4"
+            />
           </div>
         </div>
 
@@ -788,6 +759,7 @@ function SettingsTab({
           </div>
         )}
 
+        {can("services.delete") && (
         <div className="pt-4">
           <DangerZone
             title="Delete service"
@@ -803,6 +775,7 @@ function SettingsTab({
             confirmInput={service.name}
           />
         </div>
+        )}
       </div>
     </ScrollArea>
   );
@@ -820,6 +793,10 @@ function InstanceOverridesSection({
   instance: api.ServiceInstance;
 }) {
   const updateInstance = useMutation(api.instances.update);
+  const can = useCan(project, env);
+  const canDeploy = can("instances.deploy");
+  const canScale = can("instances.scale");
+  const canUpdate = can("instances.update");
   const [domainsText, setDomainsText] = useState(
     (instance.spec.domains ?? []).join("\n"),
   );
@@ -855,17 +832,19 @@ function InstanceOverridesSection({
           };
 
     try {
+      // Send only what the user may change: deploy covers the release,
+      // scale the replicas, and editing everything else.
       await updateInstance.mutateAsync({
         project,
         env,
         service: service.name,
-        release,
-        domains,
+        release: canDeploy ? release : undefined,
+        domains: canUpdate ? domains : undefined,
         replicas:
-          parsedReplicas !== undefined && !Number.isNaN(parsedReplicas)
+          canScale && parsedReplicas !== undefined && !Number.isNaN(parsedReplicas)
             ? parsedReplicas
             : undefined,
-        clearReplicas: trimmedReplicas === "",
+        clearReplicas: canScale && trimmedReplicas === "",
       });
       toast.success("Environment overrides saved");
     } catch (err) {
@@ -941,7 +920,7 @@ function InstanceOverridesSection({
       <Button
         size="sm"
         variant="outline"
-        isDisabled={updateInstance.isPending}
+        isDisabled={updateInstance.isPending || !(canDeploy || canScale || canUpdate)}
         onPress={saveInstance}
         data-testid="instance-settings-save"
       >
