@@ -26,7 +26,7 @@ import (
 const (
 	secret     = "s3cret"
 	shopSecret = "shop-s3cret"
-	published = `{"action":"published","repository":{"full_name":"Acme/API"}}`
+	published  = `{"action":"published","repository":{"full_name":"Acme/API"}}`
 )
 
 func TestReceiver(t *testing.T) {

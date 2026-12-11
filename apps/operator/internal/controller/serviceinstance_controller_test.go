@@ -79,7 +79,7 @@ func TestServiceDeletionDeletesInstances(t *testing.T) {
 	eventually(t, func() error {
 		for _, ns := range []string{"del-staging", "del-production"} {
 			if _, err := getInstance(ns, "api"); !apierrors.IsNotFound(err) {
-				return fmt.Errorf("instance in %s still exists: %v", ns, err)
+				return fmt.Errorf("instance in %s still exists: %w", ns, err)
 			}
 		}
 		return nil
@@ -503,12 +503,11 @@ func newProject(t *testing.T, project string, environments ...string) *v1alpha1.
 	return p
 }
 
-func newEnvironment(t *testing.T, name, project string) *v1alpha1.Environment {
+func newEnvironment(t *testing.T, name, project string) {
 	t.Helper()
 	env := &v1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: project}}
 	create(t, env)
 	eventually(t, envReady(env, metav1.ConditionTrue, v1alpha1.ReasonReconciled))
-	return env
 }
 
 func newService(t *testing.T, svcName, project, repo, tag string, edits ...func(*v1alpha1.Service)) *v1alpha1.Service {

@@ -102,7 +102,7 @@ func TestAccessPropagation(t *testing.T) {
 		for _, ns := range []string{"acc-staging", "acc-dev"} {
 			eventually(t, func() error {
 				if _, err := roleBinding(ns, "vyft-project-alice"); !apierrors.IsNotFound(err) {
-					return fmt.Errorf("copy in %s still exists: %v", ns, err)
+					return fmt.Errorf("copy in %s still exists: %w", ns, err)
 				}
 				return nil
 			})

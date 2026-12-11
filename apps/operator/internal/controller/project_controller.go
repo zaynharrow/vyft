@@ -132,7 +132,8 @@ func (r *ProjectReconciler) finalize(ctx context.Context, project *v1alpha1.Proj
 	for i := range namespaces.Items {
 		ns := &namespaces.Items[i]
 		_, isEnvironment := environmentForNamespace(ns)
-		if !isEnvironment && !(ns.Name == project.Name && metav1.IsControlledBy(ns, project)) {
+		ownProject := ns.Name == project.Name && metav1.IsControlledBy(ns, project)
+		if !isEnvironment && !ownProject {
 			continue
 		}
 		remaining = append(remaining, ns.Name)
