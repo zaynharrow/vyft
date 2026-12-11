@@ -71,3 +71,13 @@ test("the homepage has no horizontal scroll on a phone", async ({ browser }) => 
   expect(overflow).toBeLessThanOrEqual(0);
   await page.close();
 });
+
+test("the homepage and docs say Vyft is in alpha", async ({ page }) => {
+  await page.goto("/");
+  const notice = page.getByTestId("alpha-notice");
+  await expect(notice).toContainText("Alpha");
+  await expect(notice).toHaveAttribute("href", "https://github.com/zaynharrow/vyft/releases");
+
+  await page.goto("/docs/getting-started/installation/");
+  await expect(page.locator("aside").filter({ hasText: "Vyft is in alpha" })).toBeVisible();
+});

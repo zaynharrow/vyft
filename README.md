@@ -2,7 +2,7 @@
 
 Open source platform for deploying apps. Connect a GitHub repo and Vyft deploys it to your own Kubernetes cluster.
 
-> Early development. Things will change.
+> **Alpha.** Releases can break things between versions. Not for production yet.
 
 [![CI](https://github.com/zaynharrow/vyft/actions/workflows/ci.yml/badge.svg)](https://github.com/zaynharrow/vyft/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/zaynharrow/vyft)](LICENSE)
@@ -28,7 +28,7 @@ kubectl apply -f https://vyft.dev/install.yaml
 Or with Helm, to configure it:
 
 ```bash
-helm install vyft oci://ghcr.io/zaynharrow/charts/vyft -n vyft --create-namespace
+helm install vyft oci://ghcr.io/zaynharrow/charts/vyft --version <version> -n vyft --create-namespace   # e.g. 0.1.0-alpha.1
 ```
 
 Log in to the UI as `admin` with the generated password:

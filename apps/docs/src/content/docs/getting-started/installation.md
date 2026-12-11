@@ -3,6 +3,10 @@ title: Installation
 description: Install Vyft on a Kubernetes cluster.
 ---
 
+:::caution[Alpha]
+Vyft is in alpha: releases can break things between versions. Not for production yet.
+:::
+
 You need a Kubernetes 1.30+ cluster and `kubectl`. Vyft installs into the `vyft` namespace: the operator, the web UI and the CRDs.
 
 ## With kubectl
@@ -13,7 +17,7 @@ The quickest way, with default settings:
 kubectl apply -f https://vyft.dev/install.yaml
 ```
 
-That is the latest release. To pin a version, use the `install.yaml` attached to a [GitHub release](https://github.com/zaynharrow/vyft/releases):
+That is the newest release. To pin a version, use the `install.yaml` attached to a [GitHub release](https://github.com/zaynharrow/vyft/releases):
 
 ```bash
 kubectl apply -f https://github.com/zaynharrow/vyft/releases/download/v<version>/install.yaml
@@ -21,10 +25,10 @@ kubectl apply -f https://github.com/zaynharrow/vyft/releases/download/v<version>
 
 ## With Helm
 
-Use Helm to configure the install, for example to serve app domains through your Gateway and expose the GitHub webhook:
+Use Helm to configure the install, for example to serve app domains through your Gateway and expose the GitHub webhook. Helm skips pre-releases unless you name one, so pass the version of the newest [release](https://github.com/zaynharrow/vyft/releases) without the `v`, such as `0.1.0-alpha.1`:
 
 ```bash
-helm install vyft oci://ghcr.io/zaynharrow/charts/vyft \
+helm install vyft oci://ghcr.io/zaynharrow/charts/vyft --version <version> \
   -n vyft --create-namespace \
   --set gateway.ref=<gateway-namespace>/<gateway-name> \
   --set webhook.route.enabled=true \
@@ -55,7 +59,7 @@ The UI can log people in with any OpenID Connect provider: Keycloak, Authentik, 
 
 ```bash
 kubectl -n vyft create secret generic vyft-oidc --from-literal=client-secret=<client secret>
-helm upgrade vyft oci://ghcr.io/zaynharrow/charts/vyft -n vyft --reuse-values \
+helm upgrade vyft oci://ghcr.io/zaynharrow/charts/vyft --version <version> -n vyft --reuse-values \
   --set ui.publicURL=https://vyft.example.com \
   --set ui.oidc.enabled=true \
   --set ui.oidc.issuerURL=https://keycloak.example.com/realms/acme \

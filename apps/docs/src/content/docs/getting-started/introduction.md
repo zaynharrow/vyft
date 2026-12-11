@@ -3,6 +3,10 @@ title: Introduction
 description: What Vyft is.
 ---
 
+:::caution[Alpha]
+Vyft is in alpha: releases can break things between versions. Not for production yet.
+:::
+
 Vyft is an open source platform for deploying apps on Kubernetes. Describe a project with four resources in `vyft.dev/v1alpha1` and get running, reachable apps. GitHub Actions builds the image; a GitHub webhook tells Vyft to deploy it.
 
 | Kind | Lives in | What it is |
