@@ -1,8 +1,13 @@
 name: Release
 
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      specifier:
+        description: Version bump. "auto" derives it from conventional commits since the last release.
+        type: choice
+        default: auto
+        options: [auto, patch, minor, major, prerelease]
 
 concurrency:
   group: ${{ github.workflow }}
@@ -13,6 +18,7 @@ permissions:
 
 jobs:
   ci:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -39,18 +45,72 @@ jobs:
 
       - run: pnpm nx run-many -t lint -t build -t test --parallel=3
 
-  release:
+  version:
     needs: ci
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bump version, write CHANGELOG.md, tag and create the GitHub release
+        run: |
+          args=(--skip-publish)
+          if [[ "${SPECIFIER}" != auto ]]; then
+            args=("${SPECIFIER}" "${args[@]}")
+          fi
+          pnpm nx release "${args[@]}"
+        env:
+          SPECIFIER: ${{ inputs.specifier }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: version
+        run: |
+          tag="$(git tag --points-at HEAD --list 'v*' | head -1)"
+          if [[ -z "${tag}" || "$(git log -1 --format=%s)" != "chore(release): ${tag}" ]]; then
+            echo "::error::Nothing to release: no feat, fix or breaking commits since the last tag"
+            exit 1
+          fi
+          echo "version=${tag#v}" >> "${GITHUB_OUTPUT}"
+
+  release:
+    needs: version
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 20
     permissions:
       contents: read
       packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          ref: v${{ needs.version.outputs.version }}
           persist-credentials: false
 
       - name: Log in to GHCR
@@ -61,33 +121,30 @@ jobs:
       - name: Build and push backend image
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}/backend"
-          version="${GITHUB_REF_NAME#v}"
-          sha_tag="sha-${GITHUB_SHA::12}"
+          sha_tag="sha-$(git rev-parse --short=12 HEAD)"
 
           tags=(
-            "-t" "${image}:${version}"
-            "-t" "${image}:${GITHUB_REF_NAME}"
+            "-t" "${image}:${VERSION}"
+            "-t" "${image}:v${VERSION}"
             "-t" "${image}:${sha_tag}"
           )
 
-          if [[ "${version}" != *-* ]]; then
+          if [[ "${VERSION}" != *-* ]]; then
             tags+=("-t" "${image}:latest")
           fi
 
           docker build "${tags[@]}" -f apps/backend/Dockerfile .
 
-          docker push "${image}:${version}"
-          docker push "${image}:${GITHUB_REF_NAME}"
+          docker push "${image}:${VERSION}"
+          docker push "${image}:v${VERSION}"
           docker push "${image}:${sha_tag}"
 
-          if [[ "${version}" != *-* ]]; then
+          if [[ "${VERSION}" != *-* ]]; then
             docker push "${image}:latest"
           fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   release-operator:
-    needs: [ci, release]
+    needs: [version, release]
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 20
@@ -95,9 +152,12 @@ jobs:
       actions: write
       contents: write
       packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: v${{ needs.version.outputs.version }}
           persist-credentials: false
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -112,47 +172,38 @@ jobs:
       - name: Build and push operator image
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}/operator"
-          version="${GITHUB_REF_NAME#v}"
 
           tags=(
-            "-t" "${image}:${version}"
-            "-t" "${image}:sha-${GITHUB_SHA::12}"
+            "-t" "${image}:${VERSION}"
+            "-t" "${image}:sha-$(git rev-parse --short=12 HEAD)"
           )
-          if [[ "${version}" != *-* ]]; then
+          if [[ "${VERSION}" != *-* ]]; then
             tags+=("-t" "${image}:latest")
           fi
 
           docker buildx create --use --name operator
           docker buildx build --platform linux/amd64,linux/arm64 --push \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.version=${version}" \
+            --label "org.opencontainers.image.version=${VERSION}" \
             "${tags[@]}" apps/operator
 
       - name: Package and push chart
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          helm package apps/operator/chart --version "${version}" --app-version "${version}" --destination dist
-          helm push "dist/vyft-${version}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+          helm package apps/operator/chart --version "${VERSION}" --app-version "${VERSION}" --destination dist
+          helm push "dist/vyft-${VERSION}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
 
       - name: Render install.yaml
         run: |
-          version="${GITHUB_REF_NAME#v}"
           repo="ghcr.io/${GITHUB_REPOSITORY,,}"
           {
             printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: vyft\n---\n'
-            helm template vyft "dist/vyft-${version}.tgz" --namespace vyft --include-crds \
+            helm template vyft "dist/vyft-${VERSION}.tgz" --namespace vyft --include-crds \
               --set image.repository="${repo}/operator" \
               --set ui.image.repository="${repo}/backend"
           } > dist/install.yaml
 
-      - name: Create GitHub release
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          flags=()
-          if [[ "${version}" == *-* ]]; then
-            flags+=(--prerelease)
-          fi
-          gh release create "${GITHUB_REF_NAME}" dist/install.yaml --verify-tag --generate-notes "${flags[@]}"
+      - name: Attach install.yaml to the GitHub release
+        run: gh release upload "v${VERSION}" dist/install.yaml --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

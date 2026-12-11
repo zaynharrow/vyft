@@ -2,7 +2,9 @@
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "name": "@vyft/backend",
   "projectType": "application",
-  "implicitDependencies": ["web"],
+  "implicitDependencies": [
+    "web"
+  ],
   "sourceRoot": "apps/backend",
   "targets": {
     "dev": {
@@ -10,7 +12,9 @@
       "options": {
         "command": "go run ./cmd/backend",
         "cwd": "apps/backend",
-        "env": { "KUBECONFIG": "../../.kube/config" }
+        "env": {
+          "KUBECONFIG": "../../.kube/config"
+        }
       }
     },
     "build": {
@@ -21,7 +25,9 @@
           "target": "build"
         }
       ],
-      "outputs": ["{projectRoot}/dist"],
+      "outputs": [
+        "{projectRoot}/dist"
+      ],
       "options": {
         "parallel": false,
         "commands": [
@@ -39,6 +45,11 @@
         "command": "go test ./...",
         "cwd": "apps/backend"
       }
+    }
+  },
+  "release": {
+    "version": {
+      "versionActions": "tools/git-tag-version-actions.cjs"
     }
   }
 }

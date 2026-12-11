@@ -43,5 +43,30 @@
       "!{projectRoot}/**/*.test-d.ts"
     ]
   },
+  "release": {
+    "projects": [
+      "*"
+    ],
+    "projectsRelationship": "fixed",
+    "releaseTag": {
+      "pattern": "v{version}"
+    },
+    "version": {
+      "specifierSource": "conventional-commits",
+      "currentVersionResolver": "git-tag",
+      "fallbackCurrentVersionResolver": "disk"
+    },
+    "changelog": {
+      "workspaceChangelog": {
+        "file": "CHANGELOG.md",
+        "createRelease": "github"
+      },
+      "projectChangelogs": false
+    },
+    "git": {
+      "commitMessage": "chore(release): v{version}",
+      "push": true
+    }
+  },
   "analytics": false
 }

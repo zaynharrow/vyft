@@ -44,6 +44,12 @@ Formatting uses [Biome](https://biomejs.dev/), applied on save with the Biome ex
 
 We use [Conventional Commits](https://www.conventionalcommits.org/) for versioning and changelog generation. Use prefixes such as `feat:`, `fix:`, `docs:`, `chore:`, etc.
 
+## Releasing
+
+Run the **Release** workflow from the Actions tab. [Nx Release](https://nx.dev/features/manage-releases) reads the commits since the last `v*` tag, bumps the version, updates `CHANGELOG.md`, tags the release commit and creates the GitHub release. The workflow then publishes the images, the Helm chart and `install.yaml`, and refreshes vyft.dev.
+
+`feat` and `fix` commits bump the patch version and breaking changes (`feat!:` or a `BREAKING CHANGE:` footer) bump the minor while the version is below 1.0; after that, standard semver applies. Pick a bump in the workflow to override it. Preview a release locally with `pnpm nx release --skip-publish --dry-run`.
+
 ## Pull Request Process
 
 1. Fork the repository and create a branch from `main`
