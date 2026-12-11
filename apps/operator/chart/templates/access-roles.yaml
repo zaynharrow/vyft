@@ -1,0 +1,86 @@
+{{- /*
+Access roles. Bind one in a project's namespace to grant it for the whole
+project (the operator copies the binding into every environment namespace),
+or in an environment's namespace for that environment only. Each role
+includes the one before it. The UI checks these same permissions.
+*/ -}}
+{{- define "vyft.rules.viewer" }}
+- apiGroups: [vyft.dev]
+  resources: [projects, environments, services, serviceinstances]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [pods, pods/log, events]
+  verbs: [get, list, watch]
+- apiGroups: [events.k8s.io]
+  resources: [events]
+  verbs: [get, list, watch]
+{{- end }}
+{{- define "vyft.rules.deployer" }}
+# Virtual subresources: redeploy and promote, and scaling.
+- apiGroups: [vyft.dev]
+  resources: [serviceinstances/deploy, serviceinstances/scale]
+  verbs: [update]
+{{- end }}
+{{- define "vyft.rules.editor" }}
+- apiGroups: [vyft.dev]
+  resources: [environments, services]
+  verbs: [create, update, patch, delete]
+- apiGroups: [vyft.dev]
+  resources: [projects, serviceinstances]
+  verbs: [update, patch]
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get, list, watch, create, update, patch, delete]
+{{- end }}
+{{- define "vyft.rules.admin" }}
+- apiGroups: [vyft.dev]
+  resources: [projects]
+  verbs: [create, delete]
+- apiGroups: [rbac.authorization.k8s.io]
+  resources: [rolebindings]
+  verbs: [get, list, watch, create, update, patch, delete]
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: vyft-viewer
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+rules:
+  {{- include "vyft.rules.viewer" . | indent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: vyft-deployer
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+rules:
+  {{- include "vyft.rules.viewer" . | indent 2 }}
+  {{- include "vyft.rules.deployer" . | indent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: vyft-editor
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+rules:
+  {{- include "vyft.rules.viewer" . | indent 2 }}
+  {{- include "vyft.rules.deployer" . | indent 2 }}
+  {{- include "vyft.rules.editor" . | indent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: vyft-admin
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+rules:
+  {{- include "vyft.rules.viewer" . | indent 2 }}
+  {{- include "vyft.rules.deployer" . | indent 2 }}
+  {{- include "vyft.rules.editor" . | indent 2 }}
+  {{- include "vyft.rules.admin" . | indent 2 }}

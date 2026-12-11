@@ -1,6 +1,17 @@
 {{- if .Values.ui.enabled }}
-{{- if and .Values.ui.route.enabled (not .Values.ui.auth.password) }}
-{{- fail "ui.route.enabled needs ui.auth.password so the UI is not exposed with the default login" }}
+{{- if and .Values.ui.route.enabled (not .Values.ui.publicURL) }}
+{{- fail "ui.route.enabled needs ui.publicURL, the https:// URL users reach the UI at" }}
+{{- end }}
+{{- if and (not .Values.ui.auth.admin.enabled) (not .Values.ui.oidc.enabled) }}
+{{- fail "enable ui.auth.admin or ui.oidc, or nobody can log in" }}
+{{- end }}
+{{- if .Values.ui.oidc.enabled }}
+{{- if not (and .Values.ui.oidc.issuerURL .Values.ui.oidc.clientID .Values.ui.oidc.clientSecretRef.name) }}
+{{- fail "ui.oidc needs issuerURL, clientID and clientSecretRef.name" }}
+{{- end }}
+{{- if not (or .Values.ui.oidc.redirectURL .Values.ui.publicURL) }}
+{{- fail "ui.oidc needs redirectURL or ui.publicURL" }}
+{{- end }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount
@@ -10,6 +21,9 @@ metadata:
   labels:
     {{- include "vyft.ui.labels" . | nindent 4 }}
 ---
+# Cluster-wide, the UI backend reads and writes Vyft resources and asks
+# Kubernetes whether the logged-in user may do something. It cannot read
+# Secrets, pods or events outside Vyft namespaces.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -21,11 +35,11 @@ rules:
     resources: [projects, environments, services, serviceinstances]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [""]
-    resources: [pods, pods/log, events]
+    resources: [namespaces]
     verbs: [get, list, watch]
-  - apiGroups: [""]
-    resources: [secrets]
-    verbs: [get, list, create, update, patch, delete]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -41,19 +55,58 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "vyft.ui.fullname" . }}
     namespace: {{ .Release.Namespace }}
-{{- if .Values.ui.auth.password }}
 ---
-apiVersion: v1
-kind: Secret
+# What the UI backend may do in each project and environment namespace. The
+# operator binds it there; the name is fixed so the operator knows it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
 metadata:
-  name: {{ include "vyft.ui.fullname" . }}-auth
+  name: vyft-ui-namespace
+  labels:
+    {{- include "vyft.ui.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+---
+# In the release namespace: the login and session Secrets, and shared
+# registry credentials.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "vyft.ui.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "vyft.ui.labels" . | nindent 4 }}
-type: Opaque
-stringData:
-  password: {{ .Values.ui.auth.password | quote }}
-{{- end }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "vyft.ui.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vyft.ui.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "vyft.ui.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "vyft.ui.fullname" . }}
+    namespace: {{ .Release.Namespace }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -71,10 +124,6 @@ spec:
     metadata:
       labels:
         {{- include "vyft.ui.selectorLabels" . | nindent 8 }}
-      {{- if .Values.ui.auth.password }}
-      annotations:
-        checksum/auth: {{ .Values.ui.auth.password | sha256sum }}
-      {{- end }}
     spec:
       serviceAccountName: {{ include "vyft.ui.fullname" . }}
       {{- with .Values.imagePullSecrets }}
@@ -92,14 +141,52 @@ spec:
               value: ":8080"
             - name: OPERATOR_NAMESPACE
               value: {{ .Release.Namespace }}
-            - name: BASIC_AUTH_USER
-              value: {{ .Values.ui.auth.username | quote }}
-            {{- if .Values.ui.auth.password }}
-            - name: BASIC_AUTH_PASS
+            - name: AUTH_ADMIN_ENABLED
+              value: {{ .Values.ui.auth.admin.enabled | quote }}
+            - name: AUTH_ADMIN_USER
+              value: {{ .Values.ui.auth.admin.username | quote }}
+            - name: AUTH_ADMIN_SECRET
+              value: {{ include "vyft.ui.fullname" . }}-auth
+            - name: AUTH_SESSION_SECRET
+              value: {{ include "vyft.ui.fullname" . }}-session
+            - name: AUTH_SESSION_TTL
+              value: {{ .Values.ui.auth.sessionTTL | quote }}
+            {{- with .Values.ui.publicURL }}
+            - name: PUBLIC_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.ui.oidc }}
+            {{- if .enabled }}
+            - name: OIDC_ISSUER_URL
+              value: {{ .issuerURL | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .clientID | quote }}
+            - name: OIDC_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "vyft.ui.fullname" . }}-auth
-                  key: password
+                  name: {{ .clientSecretRef.name }}
+                  key: {{ .clientSecretRef.key | default "client-secret" }}
+            {{- with .redirectURL }}
+            - name: OIDC_REDIRECT_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: OIDC_SCOPES
+              value: {{ join "," .scopes | quote }}
+            - name: OIDC_USERNAME_CLAIM
+              value: {{ .usernameClaim | quote }}
+            - name: OIDC_GROUPS_CLAIM
+              value: {{ .groupsClaim | quote }}
+            {{- with .groupsFilter }}
+            - name: OIDC_GROUPS_FILTER
+              value: {{ . | quote }}
+            {{- end }}
+            - name: OIDC_USERNAME_PREFIX
+              value: {{ .usernamePrefix | quote }}
+            - name: OIDC_GROUPS_PREFIX
+              value: {{ .groupsPrefix | quote }}
+            - name: OIDC_DISPLAY_NAME
+              value: {{ .displayName | quote }}
+            {{- end }}
             {{- end }}
           ports:
             - name: http

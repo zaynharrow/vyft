@@ -1,0 +1,53 @@
+{{- /* Admission policies from config/policy, copied by `make manifests`. */ -}}
+{{- range $path, $_ := .Files.Glob "files/policy/*.yaml" }}
+{{ $.Files.Get $path }}
+---
+{{- end }}
+# Only the operator may mark a namespace as a Vyft project or environment
+# namespace, so nobody can turn an arbitrary namespace into one.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vyft-namespace-labels
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [namespaces]
+  matchConditions:
+    - name: vyft-namespace
+      expression: >-
+        (has(object.metadata.labels) && ('vyft.dev/project' in object.metadata.labels || 'vyft.dev/environment' in object.metadata.labels)) ||
+        (oldObject != null && has(oldObject.metadata.labels) && ('vyft.dev/project' in oldObject.metadata.labels || 'vyft.dev/environment' in oldObject.metadata.labels))
+  variables:
+    - name: newLabels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: oldLabels
+      expression: "oldObject != null && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+    - name: newOwner
+      expression: "has(object.metadata.annotations) && 'vyft.dev/owner-uid' in object.metadata.annotations ? object.metadata.annotations['vyft.dev/owner-uid'] : ''"
+    - name: oldOwner
+      expression: "oldObject != null && has(oldObject.metadata.annotations) && 'vyft.dev/owner-uid' in oldObject.metadata.annotations ? oldObject.metadata.annotations['vyft.dev/owner-uid'] : ''"
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include "vyft.serviceAccountName" . }}' ||
+        (['vyft.dev/project', 'vyft.dev/environment'].all(k,
+          (k in variables.newLabels) == (k in variables.oldLabels) &&
+          (!(k in variables.newLabels) || variables.newLabels[k] == variables.oldLabels[k])) &&
+         variables.newOwner == variables.oldOwner)
+      message: only the Vyft operator may set the vyft.dev/project and vyft.dev/environment labels on namespaces
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: vyft-namespace-labels
+  labels:
+    {{- include "vyft.labels" . | nindent 4 }}
+spec:
+  policyName: vyft-namespace-labels
+  validationActions: [Deny]

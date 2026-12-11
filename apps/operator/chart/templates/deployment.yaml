@@ -36,6 +36,9 @@ spec:
           args:
             - --leader-elect={{ .Values.leaderElection }}
             - --operator-namespace={{ .Release.Namespace }}
+            {{- if .Values.ui.enabled }}
+            - --ui-service-account={{ .Release.Namespace }}/{{ include "vyft.ui.fullname" . }}
+            {{- end }}
             - --metrics-bind-address=:8080
             - --health-probe-bind-address=:8081
             - --webhook-bind-address={{ if .Values.webhook.enabled }}:{{ .Values.webhook.port }}{{ else }}0{{ end }}

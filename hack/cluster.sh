@@ -2,9 +2,11 @@
 # Local kind cluster for Vyft development, e2e tests and CI.
 #
 #   hack/cluster.sh up                  cluster + Gateway API CRDs, no install
-#   hack/cluster.sh deploy [--ui] [-- <helm args>]
-#                                       build images, install the chart
+#   hack/cluster.sh deploy [--ui] [--dex] [-- <helm args>]
+#                                       build images, install the chart; --ui
+#                                       adds the web UI, --dex an OIDC provider
 #   hack/cluster.sh ensure              up, then deploy only if Vyft is missing
+#   hack/cluster.sh password            print the UI admin password
 #   hack/cluster.sh down                delete the cluster and its kubeconfig
 #   hack/cluster.sh reset               down, then deploy
 set -euo pipefail
@@ -17,6 +19,8 @@ CLUSTER="${CLUSTER:-vyft}"
 KUBECONFIG_PATH="${KUBECONFIG_PATH:-${ROOT}/.kube/config}"
 OPERATOR_IMAGE="${OPERATOR_IMAGE:-vyft-operator:dev}"
 UI_IMAGE="${UI_IMAGE:-vyft-ui:dev}"
+# Only for the test OIDC provider in hack/dex, never a real one.
+DEX_CLIENT_SECRET="vyft-local-dex-secret"
 export KUBECONFIG="${KUBECONFIG_PATH}"
 
 kind() {
@@ -51,17 +55,40 @@ up() {
   echo "kind cluster '${CLUSTER}' is up. KUBECONFIG=${KUBECONFIG_PATH}"
 }
 
+# The CRD scope of Environments and Services changed from Cluster to
+# Namespaced; an existing CRD cannot change scope, so old clusters must be
+# recreated.
+check_crd_scope() {
+  local scope
+  scope="$(kubectl get crd environments.vyft.dev -o jsonpath='{.spec.scope}' 2>/dev/null || true)"
+  if [ "${scope}" = Cluster ]; then
+    echo "This cluster has the old cluster-scoped Vyft CRDs. Recreate it with: pnpm cluster:reset" >&2
+    exit 1
+  fi
+}
+
+dex() {
+  kubectl apply -f "${HACK}/dex/dex.yaml" >/dev/null
+  kubectl -n dex create secret generic dex-client --from-literal=client-secret="${DEX_CLIENT_SECRET}" \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n vyft create secret generic vyft-oidc --from-literal=client-secret="${DEX_CLIENT_SECRET}" \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n dex rollout status deployment/dex --timeout=120s
+}
+
 deploy() {
-  local ui=false
+  local ui=false use_dex=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --ui) ui=true; shift ;;
+      --dex) use_dex=true; shift ;;
       --) shift; break ;;
       *) echo "unknown deploy flag: $1" >&2; exit 2 ;;
     esac
   done
 
   up
+  check_crd_scope
   load_image "${OPERATOR_IMAGE}" "${ROOT}/apps/operator"
   local ui_args=(--set ui.enabled=false)
   if [ "${ui}" = true ]; then
@@ -74,6 +101,21 @@ deploy() {
     )
   fi
 
+  local oidc_args=()
+  if [ "${use_dex}" = true ]; then
+    kubectl create namespace vyft --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    dex
+    oidc_args=(
+      --set ui.oidc.enabled=true
+      --set ui.oidc.issuerURL=http://dex.dex.svc.cluster.local:5556/dex
+      --set ui.oidc.clientID=vyft
+      --set ui.oidc.clientSecretRef.name=vyft-oidc
+      --set "ui.oidc.redirectURL=http://localhost:${VYFT_FORWARD_PORT:-18080}/api/auth/oidc/callback"
+      --set "ui.oidc.scopes={openid,email,profile,groups}"
+      --set ui.oidc.displayName=Dex
+    )
+  fi
+
   # Helm installs CRDs only on first install; apply them so reruns upgrade them.
   kubectl apply --server-side -f "${ROOT}/apps/operator/chart/crds" >/dev/null
   helm upgrade --install vyft "${ROOT}/apps/operator/chart" \
@@ -81,13 +123,14 @@ deploy() {
     --set image.repository="${OPERATOR_IMAGE%:*}" \
     --set image.tag="${OPERATOR_IMAGE##*:}" \
     --set image.pullPolicy=Never \
-    "${ui_args[@]}" "$@" \
+    "${ui_args[@]}" "${oidc_args[@]}" "$@" \
     --wait --timeout 3m
   kubectl -n vyft rollout restart deployment -l app.kubernetes.io/instance=vyft >/dev/null
   kubectl -n vyft rollout status deployment/vyft --timeout=120s
   if [ "${ui}" = true ]; then
     kubectl -n vyft rollout status deployment/vyft-ui --timeout=120s
-    echo "UI: kubectl -n vyft port-forward svc/vyft-ui 8080:8080, then http://localhost:8080 (admin / admin)"
+    echo "UI: kubectl -n vyft port-forward svc/vyft-ui 8080:8080, then http://localhost:8080"
+    echo "Log in as admin with the password from: pnpm cluster:password"
   fi
 }
 
@@ -100,6 +143,11 @@ ensure() {
   fi
 }
 
+password() {
+  kubectl -n vyft get secret vyft-ui-auth -o jsonpath='{.data.password}' | base64 -d
+  echo
+}
+
 down() {
   kind delete cluster --name "${CLUSTER}"
   rm -f "${KUBECONFIG_PATH}"
@@ -108,7 +156,7 @@ down() {
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "${cmd}" in
-  up | deploy | ensure | down) "${cmd}" "$@" ;;
+  up | deploy | ensure | password | down) "${cmd}" "$@" ;;
   reset) down && deploy "$@" ;;
-  *) sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

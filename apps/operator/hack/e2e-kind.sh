@@ -46,7 +46,9 @@ spec:
 EOF
 
 step "Samples"
-kubectl apply -f config/samples/podinfo.yaml
+kubectl apply -f config/samples/podinfo/project.yaml
+kubectl wait --for=jsonpath='{.status.phase}'=Active project/demo --timeout=120s
+kubectl apply -f config/samples/podinfo/app.yaml
 for i in $(seq 1 60); do
 	[ "$(kubectl get si -A --no-headers 2>/dev/null | wc -l)" -ge 4 ] && break
 	sleep 2
@@ -57,7 +59,7 @@ done
 kubectl get vyft,si -A
 
 step "Check"
-kubectl -n demo-staging port-forward svc/demo-web 19898:9898 >/dev/null 2>&1 &
+kubectl -n demo-staging port-forward svc/web 19898:9898 >/dev/null 2>&1 &
 pf=$!
 trap 'kill $pf 2>/dev/null || true' EXIT
 for i in $(seq 1 20); do
@@ -65,10 +67,10 @@ for i in $(seq 1 20); do
 	sleep 1
 done
 echo "$body" | grep -q '"message": "hello from vyft"' || { echo "unexpected response: $body"; exit 1; }
-curl -fsS localhost:19898/env | grep -q 'PODINFO_BACKEND_URL=http://demo-api.demo-staging.svc:9898' ||
+curl -fsS localhost:19898/env | grep -q 'PODINFO_BACKEND_URL=http://api.demo-staging.svc:9898' ||
 	{ echo "serviceRef not resolved"; exit 1; }
 kubectl -n vyft get httproute vyft-webhook >/dev/null
-echo "demo-web responds with the project variable and the demo-api serviceRef"
+echo "web responds with the project variable and the api serviceRef"
 
 if [ "${CLEANUP:-0}" = 1 ]; then
 	step "Cleanup"

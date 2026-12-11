@@ -1,9 +1,14 @@
 Vyft is installed in {{ .Release.Namespace }}.
 
-Pull and webhook Secrets that Services refer to go in {{ .Release.Namespace }}.
-List everything Vyft manages with:
+Each Project gets a namespace of the same name, holding its Environments and
+Services; each Environment gets the namespace <project>-<environment>. List
+everything Vyft manages with:
 
   kubectl get vyft,si -A
+
+Registry credentials for a project go in its namespace; shared ones go in
+{{ .Release.Namespace }} (use them with pullSecret scope Cluster). Webhook
+secrets go in the project's namespace.
 {{- if not .Values.gateway.ref }}
 
 gateway.ref is not set, so ServiceInstance domains are not served. Set it to a
@@ -21,13 +26,19 @@ Open the UI with:
 
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vyft.ui.fullname" . }} 8080:8080
 
-then visit http://localhost:8080 (user {{ .Values.ui.auth.username }}{{ if not .Values.ui.auth.password }}, password admin{{ end }}).
+then visit http://localhost:8080.
+{{- if .Values.ui.auth.admin.enabled }}
+Log in as {{ .Values.ui.auth.admin.username }} with the password generated on first start:
+
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "vyft.ui.fullname" . }}-auth -o jsonpath='{.data.password}' | base64 -d
 {{- end }}
-{{- if .Values.ui.enabled }}
 
-Open the UI with:
+Grant access with RoleBindings to the vyft-admin, vyft-editor, vyft-deployer
+or vyft-viewer ClusterRoles, in a project's namespace for the whole project:
 
-  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vyft.ui.fullname" . }} 8080:8080
+  kubectl -n <project> create rolebinding alice --clusterrole=vyft-editor --user=oidc:alice@example.com
 
-then visit http://localhost:8080 (user {{ .Values.ui.auth.username }}{{ if not .Values.ui.auth.password }}, password admin{{ end }}).
+or in an environment's namespace for that environment only:
+
+  kubectl -n <project>-production create rolebinding devs --clusterrole=vyft-viewer --group=oidc:developers
 {{- end }}
