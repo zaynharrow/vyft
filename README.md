@@ -14,6 +14,7 @@ Open source platform for deploying apps. Connect a GitHub repo and Vyft deploys 
 - Promote by pinning production to the exact image staging runs
 - Serve apps on custom domains through any Gateway API implementation
 - Manage environment variables per project, environment and service, and wire services together
+- Log in with single sign-on from any OpenID Connect provider; who can view, deploy or change each project and environment is Kubernetes RBAC
 - Everything is plain Kubernetes, so it keeps running if Vyft is removed
 
 ## Getting started
@@ -30,7 +31,14 @@ Or with Helm, to configure it:
 helm install vyft oci://ghcr.io/zaynharrow/charts/vyft -n vyft --create-namespace
 ```
 
-See [vyft.dev/docs](https://vyft.dev/docs/getting-started/installation/) for options.
+Log in to the UI as `admin` with the generated password:
+
+```bash
+kubectl -n vyft port-forward svc/vyft-ui 8080:8080
+kubectl -n vyft get secret vyft-ui-auth -o jsonpath='{.data.password}' | base64 -d
+```
+
+See [vyft.dev/docs](https://vyft.dev/docs/getting-started/installation/) for options, single sign-on and granting access.
 
 The core is a Kubernetes operator in [apps/operator](apps/operator): describe
 projects, environments and services as Kubernetes resources, build with GitHub
