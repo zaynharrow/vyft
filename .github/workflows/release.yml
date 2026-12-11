@@ -3,11 +3,18 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      specifier:
-        description: Version bump. "auto" derives it from conventional commits since the last release.
+      bump:
+        description: >-
+          alpha, beta or rc: the next pre-release with that label (0.1.0-alpha.1
+          to 0.1.0-alpha.2). auto: from conventional commits since the last
+          release. Vyft is in alpha, so use alpha.
         type: choice
-        default: auto
-        options: [auto, patch, minor, major, prerelease]
+        default: alpha
+        options: [alpha, beta, rc, auto, patch, minor, major]
+      version:
+        description: Exact version instead, such as 0.2.0-alpha.1 to start a new series. Overrides bump.
+        type: string
+        required: false
 
 concurrency:
   group: ${{ github.workflow }}
@@ -78,12 +85,23 @@ jobs:
       - name: Bump version, write CHANGELOG.md, tag and create the GitHub release
         run: |
           args=(--skip-publish)
-          if [[ "${SPECIFIER}" != auto ]]; then
-            args=("${SPECIFIER}" "${args[@]}")
+          if [[ -n "${VERSION}" ]]; then
+            if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+              echo "::error::version must look like 1.2.3 or 1.2.3-alpha.4"
+              exit 1
+            fi
+            args=("${VERSION}" "${args[@]}")
+          else
+            case "${BUMP}" in
+              alpha|beta|rc) args=(prerelease --preid "${BUMP}" "${args[@]}") ;;
+              auto) ;;
+              *) args=("${BUMP}" "${args[@]}") ;;
+            esac
           fi
           pnpm nx release "${args[@]}"
         env:
-          SPECIFIER: ${{ inputs.specifier }}
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - id: version
@@ -127,9 +145,9 @@ jobs:
             "-t" "${image}:${sha_tag}"
           )
 
-          if [[ "${VERSION}" != *-* ]]; then
-            tags+=("-t" "${image}:latest")
-          fi
+          # Every release is cut from main, so latest is the newest one,
+          # pre-releases included, while Vyft is in alpha.
+          tags+=("-t" "${image}:latest")
 
           docker buildx create --use --name backend
           docker buildx build --platform linux/amd64,linux/arm64 --push \
@@ -171,9 +189,9 @@ jobs:
             "-t" "${image}:${VERSION}"
             "-t" "${image}:sha-$(git rev-parse --short=12 HEAD)"
           )
-          if [[ "${VERSION}" != *-* ]]; then
-            tags+=("-t" "${image}:latest")
-          fi
+          # Every release is cut from main, so latest is the newest one,
+          # pre-releases included, while Vyft is in alpha.
+          tags+=("-t" "${image}:latest")
 
           docker buildx create --use --name operator
           docker buildx build --platform linux/amd64,linux/arm64 --push \
