@@ -38,7 +38,8 @@ export async function create(page: Page, input: CreateInput): Promise<void> {
 export async function remove(page: Page, name: string): Promise<void> {
   await page.goto("/registries");
   const row = page.locator(`[data-testid="registry-row"][data-name="${name}"]`);
-  if ((await row.count()) === 0) return;
+  // Wait for the list to load; counting right after navigation can miss the row.
+  await expect(row).toBeVisible();
   await row.getByTestId("registry-row-delete").click();
   await expect(row).toBeHidden();
 }
