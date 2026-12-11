@@ -26,9 +26,10 @@ What actually happened.
 
 ## Environment
 
-- Node version:
-- pnpm version:
-- OS:
+- Vyft / Helm chart version:
+- Kubernetes version / cluster (e.g., kind, EKS, GKE):
+- Component (operator / backend / web / docs):
+- OS / Node / pnpm (if local dev):
 
 ## Additional Context
 
