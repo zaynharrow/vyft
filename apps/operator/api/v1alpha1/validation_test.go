@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -29,12 +30,21 @@ import (
 
 const (
 	crdDir    = "../../config/crd/bases"
+	policyDir = "../../config/policy"
 	sampleDir = "../../config/samples"
 )
 
-// Namespaces the fixtures' ServiceInstances live in. No controllers run in
-// these tests, so they are created up front.
-var fixtureNamespaces = []string{"acme-staging", "acme-production"}
+// Project and Environment namespaces the fixtures and samples live in. No
+// controllers run in these tests, so they are created up front with the
+// labels the operator would set.
+var fixtureNamespaces = map[string]map[string]string{
+	"acme":            projectLabels("acme"),
+	"acme-staging":    environmentLabels("acme", "staging"),
+	"acme-production": environmentLabels("acme", "production"),
+	"demo":            projectLabels("demo"),
+	"demo-staging":    environmentLabels("demo", "staging"),
+	"demo-production": environmentLabels("demo", "production"),
+}
 
 var k8s client.Client
 
@@ -63,14 +73,69 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "create client: %v\n", err)
 		return 1
 	}
-	for _, name := range fixtureNamespaces {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
-		if err := k8s.Create(context.Background(), ns); err != nil {
+
+	ctx := context.Background()
+	for name, labels := range fixtureNamespaces {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+		if err := k8s.Create(ctx, ns); err != nil {
 			fmt.Fprintf(os.Stderr, "create namespace %s: %v\n", name, err)
 			return 1
 		}
 	}
+	if err := installPolicies(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "install admission policies: %v\n", err)
+		return 1
+	}
 	return m.Run()
+}
+
+func projectLabels(project string) map[string]string {
+	return map[string]string{
+		v1alpha1.LabelManagedBy: v1alpha1.ManagedByValue,
+		v1alpha1.LabelProject:   project,
+	}
+}
+
+func environmentLabels(project, env string) map[string]string {
+	labels := projectLabels(project)
+	labels[v1alpha1.LabelEnvironment] = env
+	return labels
+}
+
+// installPolicies applies the ValidatingAdmissionPolicies in config/policy
+// and waits until the API server enforces them.
+func installPolicies(ctx context.Context) error {
+	files, err := filepath.Glob(filepath.Join(policyDir, "*.yaml"))
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		objs, err := decodeFile(file)
+		if err != nil {
+			return err
+		}
+		for _, obj := range objs {
+			if err := k8s.Create(ctx, obj); err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+		}
+	}
+
+	probe := func() *v1alpha1.Environment {
+		return &v1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe", Namespace: "default"}}
+	}
+	deadline := time.Now().Add(time.Minute)
+	for time.Now().Before(deadline) {
+		err := k8s.Create(ctx, probe())
+		if err != nil && strings.Contains(err.Error(), "must be created in a Vyft project namespace") {
+			return nil
+		}
+		if err == nil {
+			_ = k8s.Delete(ctx, probe())
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return errors.New("admission policies not enforced after a minute")
 }
 
 // localAssets returns the envtest binaries downloaded into ../../bin by
@@ -85,12 +150,12 @@ func localAssets() string {
 
 // Valid fixtures and the samples in config/samples must all be accepted.
 func TestValidFixtures(t *testing.T) {
-	samples, err := filepath.Glob(filepath.Join(sampleDir, "*.yaml"))
+	samples, err := filepath.Glob(filepath.Join(sampleDir, "*", "*.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range append(fixtureFiles(t, "valid"), samples...) {
-		t.Run(filepath.Base(file), func(t *testing.T) {
+		t.Run(filepath.ToSlash(file), func(t *testing.T) {
 			for _, obj := range readObjects(t, file) {
 				if err := k8s.Create(t.Context(), obj); err != nil {
 					t.Errorf("create %s %s: %v", obj.GetKind(), obj.GetName(), err)
@@ -116,41 +181,20 @@ func TestInvalidFixtures(t *testing.T) {
 }
 
 func TestImmutableFields(t *testing.T) {
-	ctx := t.Context()
-
-	t.Run("environment project", func(t *testing.T) {
-		env := &v1alpha1.Environment{
-			ObjectMeta: metav1.ObjectMeta{Name: "imm-staging"},
-			Spec:       v1alpha1.EnvironmentSpec{Project: "imm"},
-		}
-		mustCreate(t, env)
-		env.Spec.Project = "imm-staging"
-		assertRejected(t, k8s.Update(ctx, env), "project is immutable")
-	})
-
-	t.Run("service project", func(t *testing.T) {
-		svc := minimalService("imm-api", "imm")
-		mustCreate(t, svc)
-		svc.Spec.Project = "imm-api"
-		assertRejected(t, k8s.Update(ctx, svc), "project is immutable")
-	})
-
-	t.Run("service instance service", func(t *testing.T) {
-		si := &v1alpha1.ServiceInstance{
-			ObjectMeta: metav1.ObjectMeta{Name: "imm-worker", Namespace: "acme-staging"},
-			Spec: v1alpha1.ServiceInstanceSpec{
-				Service: "imm-worker",
-				Release: v1alpha1.Release{Type: v1alpha1.ReleaseTrack},
-			},
-		}
-		mustCreate(t, si)
-		si.Spec.Service = "imm-other"
-		assertRejected(t, k8s.Update(ctx, si), "service is immutable")
-	})
+	si := &v1alpha1.ServiceInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: "imm-worker", Namespace: "acme-staging"},
+		Spec: v1alpha1.ServiceInstanceSpec{
+			Service: "imm-worker",
+			Release: v1alpha1.Release{Type: v1alpha1.ReleaseTrack},
+		},
+	}
+	mustCreate(t, si)
+	si.Spec.Service = "imm-other"
+	assertRejected(t, k8s.Update(t.Context(), si), "service is immutable")
 }
 
 func TestServiceDefaults(t *testing.T) {
-	svc := minimalService("dflt-api", "dflt")
+	svc := minimalService("dflt-api", "acme")
 	svc.Spec.Source.Trigger = &v1alpha1.Trigger{
 		Type: v1alpha1.TriggerGitHubWebhook,
 		Config: v1alpha1.TriggerConfig{
@@ -166,6 +210,9 @@ func TestServiceDefaults(t *testing.T) {
 	if got.Spec.Source.Config.Tag != "latest" {
 		t.Errorf("tag = %q, want latest", got.Spec.Source.Config.Tag)
 	}
+	if got.Spec.Source.Config.PullSecret != nil {
+		t.Errorf("pullSecret = %v, want unset", got.Spec.Source.Config.PullSecret)
+	}
 	if got.Spec.Replicas == nil || *got.Spec.Replicas != 1 {
 		t.Errorf("replicas = %v, want 1", got.Spec.Replicas)
 	}
@@ -175,15 +222,49 @@ func TestServiceDefaults(t *testing.T) {
 	}
 }
 
-// TestEveryRuleCovered fails when a CEL rule in the CRDs has no test that
-// expects its message.
+func TestPullSecretScopeDefault(t *testing.T) {
+	svc := minimalService("scope-api", "acme")
+	svc.Spec.Source.Config.PullSecret = &v1alpha1.PullSecretRef{Name: "ghcr"}
+	mustCreate(t, svc)
+
+	var got v1alpha1.Service
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(svc), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.Source.Config.PullSecret.Scope != v1alpha1.RegistryProject {
+		t.Errorf("scope = %q, want Project", got.Spec.Source.Config.PullSecret.Scope)
+	}
+}
+
+// TestEveryRuleCovered fails when a CEL rule in the CRDs or an admission
+// policy has no test that expects its message.
 func TestEveryRuleCovered(t *testing.T) {
 	covered := map[string]bool{
-		"project is immutable": true, // TestImmutableFields
 		"service is immutable": true, // TestImmutableFields
 	}
 	for _, file := range fixtureFiles(t, "invalid") {
 		covered[expectedError(t, file)] = true
+	}
+
+	policies, err := filepath.Glob(filepath.Join(policyDir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range policies {
+		objs, err := decodeFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, obj := range objs {
+			validations, _, _ := unstructured.NestedSlice(obj.Object, "spec", "validations")
+			for _, v := range validations {
+				rule, _ := v.(map[string]any)
+				msg, _ := rule["message"].(string)
+				if !covered[msg] {
+					t.Errorf("policy %s: no test expects %q", obj.GetName(), msg)
+				}
+			}
+		}
 	}
 
 	files, err := filepath.Glob(filepath.Join(crdDir, "*.yaml"))
@@ -226,11 +307,10 @@ func ruleMessages(s *apiextensionsv1.JSONSchemaProps) []string {
 	return msgs
 }
 
-func minimalService(name, project string) *v1alpha1.Service {
+func minimalService(name, namespace string) *v1alpha1.Service {
 	return &v1alpha1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: v1alpha1.ServiceSpec{
-			Project: project,
 			Source: v1alpha1.Source{
 				Type:   v1alpha1.SourceGitHub,
 				Config: v1alpha1.SourceConfig{Repo: "acme/api", Image: "ghcr.io/acme/api"},
@@ -283,9 +363,17 @@ func expectedError(t *testing.T, file string) string {
 
 func readObjects(t *testing.T, file string) []*unstructured.Unstructured {
 	t.Helper()
-	f, err := os.Open(file)
+	objs, err := decodeFile(file)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return objs
+}
+
+func decodeFile(file string) ([]*unstructured.Unstructured, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -295,10 +383,10 @@ func readObjects(t *testing.T, file string) []*unstructured.Unstructured {
 		var m map[string]any
 		err := dec.Decode(&m)
 		if errors.Is(err, io.EOF) {
-			return objs
+			return objs, nil
 		}
 		if err != nil {
-			t.Fatalf("decode %s: %v", file, err)
+			return nil, fmt.Errorf("decode %s: %w", file, err)
 		}
 		if m != nil {
 			objs = append(objs, &unstructured.Unstructured{Object: m})

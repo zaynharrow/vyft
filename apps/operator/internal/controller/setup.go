@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -9,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,8 +29,13 @@ func CacheOptions() cache.Options {
 
 // Options configure the reconcilers.
 type Options struct {
-	// OperatorNamespace holds the pull and webhook Secrets Services refer to.
+	// OperatorNamespace holds shared registry Secrets, which Services use
+	// with pullSecret scope Cluster.
 	OperatorNamespace string
+	// UIServiceAccount is the UI backend's ServiceAccount. When set, the
+	// operator binds it to the vyft-ui-namespace ClusterRole in every Vyft
+	// namespace.
+	UIServiceAccount types.NamespacedName
 	// Gateway is the Gateway API Gateway that instance domains attach to.
 	Gateway Gateway
 }
@@ -64,11 +69,8 @@ func (g Gateway) String() string {
 	return g.Namespace + "/" + g.Name
 }
 
-// Setup registers the field indexes and every reconciler with mgr.
-func Setup(ctx context.Context, mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
-	if err := SetupIndexes(ctx, mgr); err != nil {
-		return fmt.Errorf("indexes: %w", err)
-	}
+// Setup registers every reconciler with mgr.
+func Setup(mgr ctrl.Manager, opts Options, resolver DigestResolver) error {
 	if err := (&ProjectReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("project controller: %w", err)
 	}
@@ -77,6 +79,14 @@ func Setup(ctx context.Context, mgr ctrl.Manager, opts Options, resolver DigestR
 	}
 	if err := (&ServiceReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("service controller: %w", err)
+	}
+	access := &AccessReconciler{
+		Client:           mgr.GetClient(),
+		Recorder:         mgr.GetEventRecorder("vyft-operator"),
+		UIServiceAccount: opts.UIServiceAccount,
+	}
+	if err := access.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("access controller: %w", err)
 	}
 	// HTTPRoutes are only used when the Gateway API CRDs are installed.
 	_, err := mgr.GetRESTMapper().RESTMapping(

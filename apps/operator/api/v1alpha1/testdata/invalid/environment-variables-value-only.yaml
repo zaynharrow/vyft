@@ -2,10 +2,10 @@
 apiVersion: vyft.dev/v1alpha1
 kind: Environment
 metadata:
-  name: acme-vars
+  name: vars
+  namespace: acme
 spec:
-  project: acme
   variables:
     - name: CACHE_URL
       valueFrom:
-        serviceRef: { name: acme-redis, output: url }
+        serviceRef: { name: redis, output: url }

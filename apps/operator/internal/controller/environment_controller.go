@@ -10,7 +10,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -20,8 +19,13 @@ import (
 	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
 )
 
-// EnvironmentReconciler gives each Environment a namespace and a Secret of
-// merged Project and Environment variables.
+// EnvironmentReconciler gives each Environment the namespace
+// <project>-<environment> and a Secret of merged Project and Environment
+// variables in it.
+//
+// The Environment lives in the Project's namespace and its namespace is
+// cluster-scoped, so ownership is recorded with labels and the
+// vyft.dev/owner-uid annotation instead of an owner reference.
 type EnvironmentReconciler struct {
 	client.Client
 }
@@ -55,57 +59,72 @@ func (r *EnvironmentReconciler) reconcile(ctx context.Context, env *v1alpha1.Env
 		setReady(&status.Conditions, env.Generation, metav1.ConditionFalse, reason, message)
 	}
 
+	projectName := env.Namespace
 	var project v1alpha1.Project
-	if err := r.Get(ctx, client.ObjectKey{Name: env.Spec.Project}, &project); err != nil {
+	if err := r.Get(ctx, client.ObjectKey{Name: projectName}, &project); err != nil {
 		if apierrors.IsNotFound(err) {
-			notReady(v1alpha1.ReasonProjectNotFound, fmt.Sprintf("project %q does not exist", env.Spec.Project))
+			notReady(v1alpha1.ReasonProjectNotFound, fmt.Sprintf("project %q does not exist", projectName))
 			return nil
 		}
 		return err
+	}
+	if !project.DeletionTimestamp.IsZero() {
+		// The Project is deleting its namespaces; do not recreate ours.
+		notReady(v1alpha1.ReasonTerminating, fmt.Sprintf("project %q is being deleted", projectName))
+		return nil
 	}
 	if err := r.ensureMetadata(ctx, env, &project); err != nil {
 		return err
 	}
 
+	name := v1alpha1.EnvironmentNamespace(projectName, env.Name)
 	var ns corev1.Namespace
-	err := r.Get(ctx, client.ObjectKey{Name: env.Name}, &ns)
+	err := r.Get(ctx, client.ObjectKey{Name: name}, &ns)
 	switch {
 	case apierrors.IsNotFound(err):
 	case err != nil:
 		return err
-	case ns.Labels[v1alpha1.LabelEnvironment] != env.Name:
-		notReady(v1alpha1.ReasonNamespaceConflict, fmt.Sprintf("namespace %q exists and does not belong to this environment", env.Name))
-		return nil
 	case !ns.DeletionTimestamp.IsZero():
-		notReady(v1alpha1.ReasonNamespaceTerminating, fmt.Sprintf("waiting for the previous namespace %q to finish deleting", env.Name))
+		notReady(v1alpha1.ReasonNamespaceTerminating, fmt.Sprintf("waiting for the previous namespace %q to finish deleting", name))
+		return nil
+	case !ownsNamespace(env, &ns):
+		notReady(v1alpha1.ReasonNamespaceConflict, fmt.Sprintf("namespace %q exists and does not belong to this environment", name))
 		return nil
 	}
 
-	owner := ownerRef(env)
-	nsApply := corev1ac.Namespace(env.Name).
-		WithLabels(managedLabels(env)).
-		WithOwnerReferences(owner)
+	labels := environmentLabels(projectName, env.Name)
+	nsApply := corev1ac.Namespace(name).
+		WithLabels(labels).
+		WithAnnotations(map[string]string{v1alpha1.AnnotationOwnerUID: string(env.UID)})
 	if err := r.Apply(ctx, nsApply, client.FieldOwner(v1alpha1.FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("apply namespace: %w", err)
 	}
 
-	secretApply := corev1ac.Secret(v1alpha1.EnvironmentVariablesSecret, env.Name).
-		WithLabels(managedLabels(env)).
-		WithOwnerReferences(owner).
+	// The Secret is deleted with the namespace.
+	secretApply := corev1ac.Secret(v1alpha1.EnvironmentVariablesSecret, name).
+		WithLabels(labels).
 		WithType(corev1.SecretTypeOpaque).
 		WithData(mergeVariables(project.Spec.Variables, env.Spec.Variables))
 	if err := r.Apply(ctx, secretApply, client.FieldOwner(v1alpha1.FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("apply variables secret: %w", err)
 	}
 
-	status.Namespace = env.Name
+	status.Namespace = name
 	status.Phase = v1alpha1.EnvironmentActive
 	setReady(&status.Conditions, env.Generation, metav1.ConditionTrue, v1alpha1.ReasonReconciled, "")
 	return nil
 }
 
+// ownsNamespace reports whether ns was created for this Environment, not for
+// an earlier Environment with the same name or by someone else.
+func ownsNamespace(env *v1alpha1.Environment, ns *corev1.Namespace) bool {
+	key, ok := environmentForNamespace(ns)
+	return ok && key.Namespace == env.Namespace && key.Name == env.Name &&
+		ns.Annotations[v1alpha1.AnnotationOwnerUID] == string(env.UID)
+}
+
 // ensureMetadata adds the namespace finalizer and an owner reference to the
-// Project, so deleting the Project deletes the Environment.
+// Project.
 func (r *EnvironmentReconciler) ensureMetadata(ctx context.Context, env *v1alpha1.Environment, project *v1alpha1.Project) error {
 	base := env.DeepCopy()
 	controllerutil.AddFinalizer(env, v1alpha1.FinalizerNamespace)
@@ -119,19 +138,20 @@ func (r *EnvironmentReconciler) ensureMetadata(ctx context.Context, env *v1alpha
 }
 
 // finalize deletes the Environment's namespace and removes the finalizer once
-// the namespace is gone. Kubernetes only garbage-collects namespaces through
-// explicit deletes, so an owner reference alone is not enough.
+// the namespace is gone. A namespace the Environment does not own is left
+// alone.
 func (r *EnvironmentReconciler) finalize(ctx context.Context, env *v1alpha1.Environment) error {
 	if !controllerutil.ContainsFinalizer(env, v1alpha1.FinalizerNamespace) {
 		return nil
 	}
 
+	name := v1alpha1.EnvironmentNamespace(env.Namespace, env.Name)
 	var ns corev1.Namespace
-	err := r.Get(ctx, client.ObjectKey{Name: env.Name}, &ns)
+	err := r.Get(ctx, client.ObjectKey{Name: name}, &ns)
 	if client.IgnoreNotFound(err) != nil {
 		return err
 	}
-	if err == nil && ns.Labels[v1alpha1.LabelEnvironment] == env.Name {
+	if err == nil && ownsNamespace(env, &ns) {
 		if ns.DeletionTimestamp.IsZero() {
 			if err := r.Delete(ctx, &ns); client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("delete namespace: %w", err)
@@ -141,7 +161,7 @@ func (r *EnvironmentReconciler) finalize(ctx context.Context, env *v1alpha1.Envi
 		status := env.Status.DeepCopy()
 		status.Phase = v1alpha1.EnvironmentTerminating
 		setReady(&status.Conditions, env.Generation, metav1.ConditionFalse, v1alpha1.ReasonTerminating,
-			fmt.Sprintf("waiting for namespace %q to be deleted", env.Name))
+			fmt.Sprintf("waiting for namespace %q to be deleted", name))
 		return applyStatus(ctx, r, env, status)
 	}
 
@@ -164,23 +184,25 @@ func mergeVariables(lists ...[]v1alpha1.EnvVar) map[string][]byte {
 	return data
 }
 
-func ownerRef(env *v1alpha1.Environment) *metav1ac.OwnerReferenceApplyConfiguration {
-	return metav1ac.OwnerReference().
-		WithAPIVersion(v1alpha1.GroupVersion.String()).
-		WithKind("Environment").
-		WithName(env.Name).
-		WithUID(env.UID).
-		WithController(true).
-		WithBlockOwnerDeletion(true)
-}
-
-// SetupWithManager registers the reconciler. Project changes requeue all its
-// Environments, so variables and ownership stay current.
+// SetupWithManager registers the reconciler. Changes to an Environment's
+// namespace or variables Secret requeue it, and Project changes requeue all
+// the Project's Environments so variables stay current.
 func (r *EnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	byLabels := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		if secret, ok := obj.(*corev1.Secret); ok && secret.Name != v1alpha1.EnvironmentVariablesSecret {
+			return nil
+		}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Labels: obj.GetLabels()}}
+		key, ok := environmentForNamespace(ns)
+		if !ok {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: key}}
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Environment{}).
-		Owns(&corev1.Namespace{}).
-		Owns(&corev1.Secret{}).
+		Watches(&corev1.Namespace{}, byLabels).
+		Watches(&corev1.Secret{}, byLabels).
 		Watches(&v1alpha1.Project{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
 				envs, err := environmentsOf(ctx, r, obj.GetName())
@@ -190,7 +212,7 @@ func (r *EnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				}
 				reqs := make([]reconcile.Request, 0, len(envs))
 				for _, env := range envs {
-					reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKey{Name: env.Name}})
+					reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&env)})
 				}
 				return reqs
 			})).

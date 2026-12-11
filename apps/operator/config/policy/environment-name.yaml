@@ -1,0 +1,25 @@
+# An Environment's namespace is <project>-<environment>, which must fit in a
+# 63-character namespace name.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vyft-environment-name
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [vyft.dev]
+        apiVersions: ["*"]
+        operations: [CREATE]
+        resources: [environments]
+  validations:
+    - expression: "size(namespaceObject.metadata.name) + 1 + size(object.metadata.name) <= 63"
+      message: project and environment names together must fit in a 63-character namespace name (<project>-<environment>)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: vyft-environment-name
+spec:
+  policyName: vyft-environment-name
+  validationActions: [Deny]

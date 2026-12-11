@@ -67,9 +67,34 @@ rules:
   - update
   - watch
 - apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - vyft-admin
+  - vyft-deployer
+  - vyft-editor
+  - vyft-ui-namespace
+  - vyft-viewer
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - rolebindings
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - vyft.dev
   resources:
   - environments
+  - projects
   - services
   verbs:
   - get
@@ -81,7 +106,9 @@ rules:
   - vyft.dev
   resources:
   - environments/finalizers
+  - projects/finalizers
   - serviceinstances/finalizers
+  - services/finalizers
   verbs:
   - update
 - apiGroups:
@@ -98,17 +125,10 @@ rules:
 - apiGroups:
   - vyft.dev
   resources:
-  - projects
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - vyft.dev
-  resources:
   - serviceinstances
   verbs:
   - create
+  - delete
   - get
   - list
   - patch

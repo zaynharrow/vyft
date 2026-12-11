@@ -21,14 +21,36 @@ type ProjectSpec struct {
 	Variables []EnvVar `json:"variables,omitempty"`
 }
 
+// ProjectPhase summarises the state of a Project.
+// +kubebuilder:validation:Enum=Pending;Active;Terminating
+type ProjectPhase string
+
+// Project phases.
+const (
+	ProjectPending     ProjectPhase = "Pending"
+	ProjectActive      ProjectPhase = "Active"
+	ProjectTerminating ProjectPhase = "Terminating"
+)
+
 // ProjectStatus is the observed state of a Project.
 type ProjectStatus struct {
+	// Namespace holding this Project's Environments and Services.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+
+	// Phase is Pending until the namespace exists, Active after, and
+	// Terminating while the Project's namespaces are deleted.
+	// +optional
+	Phase ProjectPhase `json:"phase,omitempty"`
+
 	// Environments lists the names of the Environments of this project.
 	// +optional
 	// +listType=set
 	Environments []string `json:"environments,omitempty"`
 
-	// Conditions: Ready, true once status.environments is current.
+	// Conditions: Ready, true once the namespace exists and
+	// status.environments is current; reasons NamespaceConflict,
+	// NamespaceTerminating, Terminating.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -39,16 +61,18 @@ type ProjectStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
-// Project groups Environments and Services.
+// Project groups Environments and Services. It owns a namespace with the same
+// name, where its Environments and Services live.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,categories=vyft
 // +kubebuilder:printcolumn:name="Display Name",type=string,JSONPath=`.spec.displayName`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit"
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 61",message="name must be at most 61 characters so environment names fit in 63"
-// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'kube'",message="name 'kube' is reserved: its environments would collide with kube-system and other system namespaces"
+// +kubebuilder:validation:XValidation:rule="!(self.metadata.name in ['default', 'kube', 'vyft']) && !self.metadata.name.startsWith('kube-')",message="name is reserved: default, kube, vyft and kube-* are system namespaces"
 type Project struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

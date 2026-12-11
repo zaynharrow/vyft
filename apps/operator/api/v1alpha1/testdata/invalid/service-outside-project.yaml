@@ -1,10 +1,10 @@
-# error: name must start with the project name followed by '-'
+# error: must be created in a Vyft project namespace
 apiVersion: vyft.dev/v1alpha1
 kind: Service
 metadata:
-  name: shop-api
+  name: api
+  namespace: default
 spec:
-  project: acme
   source:
     type: github
     config:

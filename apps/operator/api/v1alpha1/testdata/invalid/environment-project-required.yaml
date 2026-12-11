@@ -1,7 +1,0 @@
-# error: spec.project: Required value
-apiVersion: vyft.dev/v1alpha1
-kind: Environment
-metadata:
-  name: acme-noproject
-spec:
-  displayName: No Project

@@ -1,27 +1,19 @@
-apiVersion: vyft.dev/v1alpha1
-kind: Project
-metadata:
-  name: acme
-spec:
-  displayName: Acme Web Shop
-  variables:
-    - name: LOG_LEVEL
-      value: info
----
+# Environments and Services live in the Project's namespace. Each Environment
+# gets the namespace acme-<environment> for its ServiceInstances.
 apiVersion: vyft.dev/v1alpha1
 kind: Environment
 metadata:
-  name: acme-staging
+  name: staging
+  namespace: acme
 spec:
-  project: acme
   displayName: Staging
 ---
 apiVersion: vyft.dev/v1alpha1
 kind: Environment
 metadata:
-  name: acme-production
+  name: production
+  namespace: acme
 spec:
-  project: acme
   displayName: Production
   variables:
     - name: LOG_LEVEL
@@ -30,9 +22,9 @@ spec:
 apiVersion: vyft.dev/v1alpha1
 kind: Service
 metadata:
-  name: acme-api
+  name: api
+  namespace: acme
 spec:
-  project: acme
   displayName: API
   source:
     type: github
@@ -40,7 +32,7 @@ spec:
       repo: acme/api
       image: ghcr.io/acme/api
       tag: main
-      pullSecretName: ghcr-pull
+      pullSecret: { name: ghcr-pull }
     trigger:
       type: githubWebhook
       config:
@@ -56,7 +48,7 @@ spec:
   env:
     - name: CACHE_URL
       valueFrom:
-        serviceRef: { name: acme-redis, output: internalUrl }
+        serviceRef: { name: redis, output: internalUrl }
     - name: DATABASE_PASSWORD
       valueFrom:
         secretRef: { name: database, key: password }
@@ -64,10 +56,10 @@ spec:
 apiVersion: vyft.dev/v1alpha1
 kind: ServiceInstance
 metadata:
-  name: acme-api
+  name: api
   namespace: acme-staging
 spec:
-  service: acme-api
+  service: api
   release:
     type: track
     config:
@@ -76,10 +68,10 @@ spec:
 apiVersion: vyft.dev/v1alpha1
 kind: ServiceInstance
 metadata:
-  name: acme-api
+  name: api
   namespace: acme-production
 spec:
-  service: acme-api
+  service: api
   release:
     type: pin
     config:

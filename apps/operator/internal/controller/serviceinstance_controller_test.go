@@ -24,25 +24,31 @@ import (
 )
 
 func TestServiceCreatesInstances(t *testing.T) {
-	newProject(t, "fan", "fan-staging", "fan-production")
+	newProject(t, "fan", "staging", "production")
 	pushImage(t, "fan/api")
-	svc := newService(t, "fan-api", "fan", "fan/api", "main")
+	svc := newService(t, "api", "fan", "fan/api", "main")
 
 	eventually(t, func() error {
-		for _, ns := range []string{"fan-staging", "fan-production"} {
-			si, err := getInstance(ns, "fan-api")
+		for _, env := range []string{"staging", "production"} {
+			si, err := getInstance("fan-"+env, "api")
 			if err != nil {
 				return err
 			}
-			if si.Spec.Release.Type != v1alpha1.ReleaseTrack || !metav1.IsControlledBy(si, svc) {
-				return fmt.Errorf("instance in %s: release %v, owners %v", ns, si.Spec.Release, si.OwnerReferences)
+			if si.Spec.Release.Type != v1alpha1.ReleaseTrack {
+				return fmt.Errorf("instance in %s: release %v", env, si.Spec.Release)
+			}
+			if err := hasInstanceLabels(si, "fan", env, "api"); err != nil {
+				return err
+			}
+			if len(si.OwnerReferences) != 0 {
+				return fmt.Errorf("instance in %s has owner references %v; instances cannot be owned across namespaces", env, si.OwnerReferences)
 			}
 		}
-		return serviceInstances("fan-api", "fan-production", "fan-staging")()
+		return serviceInstances("fan", "api", "production", "staging")()
 	})
 
 	t.Run("never overwrites an instance", func(t *testing.T) {
-		si, err := getInstance("fan-production", "fan-api")
+		si, err := getInstance("fan-production", "api")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,19 +58,83 @@ func TestServiceCreatesInstances(t *testing.T) {
 			t.Fatal(err)
 		}
 		touch(t, svc)
-		eventually(t, deploymentReplicas("fan-production", "fan-api", 3))
+		eventually(t, deploymentReplicas("fan-production", "api", 3))
 	})
 
 	t.Run("new environments get an instance", func(t *testing.T) {
-		newEnvironment(t, "fan-dev", "fan")
-		eventually(t, serviceInstances("fan-api", "fan-dev", "fan-production", "fan-staging"))
+		newEnvironment(t, "dev", "fan")
+		eventually(t, serviceInstances("fan", "api", "dev", "production", "staging"))
 	})
 }
 
+func TestServiceDeletionDeletesInstances(t *testing.T) {
+	newProject(t, "del", "staging", "production")
+	pushImage(t, "del/api")
+	svc := newService(t, "api", "del", "del/api", "main")
+	eventually(t, serviceInstances("del", "api", "production", "staging"))
+
+	if err := k8s.Delete(t.Context(), svc); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error {
+		for _, ns := range []string{"del-staging", "del-production"} {
+			if _, err := getInstance(ns, "api"); !apierrors.IsNotFound(err) {
+				return fmt.Errorf("instance in %s still exists: %v", ns, err)
+			}
+		}
+		return nil
+	})
+	eventually(t, gone(svc))
+}
+
+func TestSameServiceNameInTwoProjects(t *testing.T) {
+	newProject(t, "twa", "staging")
+	newProject(t, "twb", "staging")
+	pushImage(t, "twa/web")
+	pushImage(t, "twb/web")
+	a := newService(t, "web", "twa", "twa/web", "main")
+	newService(t, "web", "twb", "twb/web", "main")
+	eventually(t, serviceInstances("twa", "web", "staging"))
+	eventually(t, serviceInstances("twb", "web", "staging"))
+
+	for _, project := range []string{"twa", "twb"} {
+		si := mustInstance(t, project+"-staging", "web")
+		if err := hasInstanceLabels(si, project, "staging", "web"); err != nil {
+			t.Error(err)
+		}
+	}
+
+	// Deleting one project's Service leaves the other's instance alone.
+	if err := k8s.Delete(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, gone(a))
+	if _, err := getInstance("twb-staging", "web"); err != nil {
+		t.Fatalf("other project's instance was affected: %v", err)
+	}
+}
+
+func TestInstanceLabelsRepaired(t *testing.T) {
+	newProject(t, "lbl", "staging")
+	pushImage(t, "lbl/api")
+	newService(t, "api", "lbl", "lbl/api", "main")
+	eventually(t, serviceInstances("lbl", "api", "staging"))
+
+	si := mustInstance(t, "lbl-staging", "api")
+	patch := client.MergeFrom(si.DeepCopy())
+	si.Labels = map[string]string{v1alpha1.LabelProject: "wrong"}
+	if err := k8s.Patch(t.Context(), si, patch); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, instanceStatus("lbl-staging", "api", func(si *v1alpha1.ServiceInstance) error {
+		return hasInstanceLabels(si, "lbl", "staging", "api")
+	}))
+}
+
 func TestInstanceDeploysTrackedTag(t *testing.T) {
-	newProject(t, "trk", "trk-staging")
+	newProject(t, "trk", "staging")
 	digest := pushImage(t, "trk/api")
-	svc := newService(t, "trk-api", "trk", "trk/api", "main", func(s *v1alpha1.Service) {
+	newService(t, "api", "trk", "trk/api", "main", func(s *v1alpha1.Service) {
 		s.Spec.HealthCheck = &v1alpha1.HealthCheck{Path: "/healthz"}
 		s.Spec.Resources = &v1alpha1.Resources{CPU: ptr.To(resource.MustParse("250m"))}
 		s.Spec.Env = []v1alpha1.EnvVar{
@@ -74,7 +144,7 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 	})
 	image := fmt.Sprintf("%s/trk/api:main@%s", registryHost, digest)
 
-	eventually(t, instanceStatus("trk-staging", "trk-api", func(si *v1alpha1.ServiceInstance) error {
+	eventually(t, instanceStatus("trk-staging", "api", func(si *v1alpha1.ServiceInstance) error {
 		if si.Status.Digest != digest || si.Status.Image != image {
 			return fmt.Errorf("digest %q image %q, want %q", si.Status.Digest, si.Status.Image, image)
 		}
@@ -88,7 +158,7 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 	}))
 
 	t.Run("deployment", func(t *testing.T) {
-		d := getDeployment(t, "trk-staging", "trk-api")
+		d := getDeployment(t, "trk-staging", "api")
 		c := d.Spec.Template.Spec.Containers[0]
 		if c.Image != image {
 			t.Errorf("image = %s", c.Image)
@@ -108,27 +178,30 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 		if len(c.Env) != 2 || c.Env[0].Value != "service" || c.Env[1].ValueFrom.SecretKeyRef.Name != "token" {
 			t.Errorf("env = %+v", c.Env)
 		}
-		if !metav1.IsControlledBy(d, mustInstance(t, "trk-staging", "trk-api")) {
+		if !metav1.IsControlledBy(d, mustInstance(t, "trk-staging", "api")) {
 			t.Errorf("deployment not owned by instance: %v", d.OwnerReferences)
+		}
+		if d.Labels[v1alpha1.LabelProject] != "trk" || d.Labels[v1alpha1.LabelEnvironment] != "staging" {
+			t.Errorf("deployment labels = %v", d.Labels)
 		}
 	})
 
 	t.Run("internal service and outputs", func(t *testing.T) {
 		var s corev1.Service
-		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "trk-staging", Name: "trk-api"}, &s); err != nil {
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "trk-staging", Name: "api"}, &s); err != nil {
 			t.Fatal(err)
 		}
-		if s.Spec.Ports[0].Port != 8080 || s.Spec.Selector[v1alpha1.LabelService] != "trk-api" {
+		if s.Spec.Ports[0].Port != 8080 || s.Spec.Selector[v1alpha1.LabelService] != "api" {
 			t.Errorf("service spec = %+v", s.Spec)
 		}
-		out := mustInstance(t, "trk-staging", "trk-api").Status.Outputs
-		if out == nil || out.InternalURL != "http://trk-api.trk-staging.svc:8080" {
+		out := mustInstance(t, "trk-staging", "api").Status.Outputs
+		if out == nil || out.InternalURL != "http://api.trk-staging.svc:8080" {
 			t.Errorf("outputs = %+v", out)
 		}
 	})
 
 	t.Run("instance env overrides service env", func(t *testing.T) {
-		si := mustInstance(t, "trk-staging", "trk-api")
+		si := mustInstance(t, "trk-staging", "api")
 		patch := client.MergeFrom(si.DeepCopy())
 		si.Spec.Env = []v1alpha1.EnvVar{{Name: "MODE", Value: ptr.To("instance")}}
 		if err := k8s.Patch(t.Context(), si, patch); err != nil {
@@ -136,7 +209,7 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 		}
 		eventually(t, func() error {
 			var d appsv1.Deployment
-			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "trk-staging", Name: "trk-api"}, &d); err != nil {
+			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "trk-staging", Name: "api"}, &d); err != nil {
 				return err
 			}
 			env := d.Spec.Template.Spec.Containers[0].Env
@@ -148,8 +221,8 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 	})
 
 	t.Run("running once the deployment is available", func(t *testing.T) {
-		markAvailable(t, "trk-staging", "trk-api")
-		eventually(t, instanceStatus("trk-staging", "trk-api", func(si *v1alpha1.ServiceInstance) error {
+		markAvailable(t, "trk-staging", "api")
+		eventually(t, instanceStatus("trk-staging", "api", func(si *v1alpha1.ServiceInstance) error {
 			if si.Status.Phase != v1alpha1.PhaseRunning || si.Status.ReadyReplicas != 1 {
 				return fmt.Errorf("phase %s, ready %d", si.Status.Phase, si.Status.ReadyReplicas)
 			}
@@ -159,41 +232,39 @@ func TestInstanceDeploysTrackedTag(t *testing.T) {
 
 	t.Run("webhook annotation resolves the tag again", func(t *testing.T) {
 		newDigest := pushImage(t, "trk/api")
-		si := mustInstance(t, "trk-staging", "trk-api")
+		si := mustInstance(t, "trk-staging", "api")
 		patch := client.MergeFrom(si.DeepCopy())
 		si.Annotations = map[string]string{v1alpha1.AnnotationResolveRequested: "delivery-1"}
 		if err := k8s.Patch(t.Context(), si, patch); err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, instanceStatus("trk-staging", "trk-api", func(si *v1alpha1.ServiceInstance) error {
+		eventually(t, instanceStatus("trk-staging", "api", func(si *v1alpha1.ServiceInstance) error {
 			if si.Status.Digest != newDigest || si.Status.LastResolvedRequest != "delivery-1" {
 				return fmt.Errorf("digest %s, last request %q", si.Status.Digest, si.Status.LastResolvedRequest)
 			}
 			return nil
 		}))
-		eventually(t, deploymentImage("trk-staging", "trk-api", fmt.Sprintf("%s/trk/api:main@%s", registryHost, newDigest)))
+		eventually(t, deploymentImage("trk-staging", "api", fmt.Sprintf("%s/trk/api:main@%s", registryHost, newDigest)))
 	})
-
-	_ = svc
 }
 
 func TestPinRunsExactDigest(t *testing.T) {
-	newProject(t, "pin", "pin-staging", "pin-production")
+	newProject(t, "pin", "staging", "production")
 	pushImage(t, "pin/api")
-	newService(t, "pin-api", "pin", "pin/api", "main")
+	newService(t, "api", "pin", "pin/api", "main")
 
 	var staging string
-	eventually(t, instanceStatus("pin-staging", "pin-api", func(si *v1alpha1.ServiceInstance) error {
+	eventually(t, instanceStatus("pin-staging", "api", func(si *v1alpha1.ServiceInstance) error {
 		staging = si.Status.Digest
 		if staging == "" {
 			return errors.New("staging not resolved")
 		}
 		return nil
 	}))
-	eventually(t, func() error { _, err := getInstance("pin-production", "pin-api"); return err })
+	eventually(t, func() error { _, err := getInstance("pin-production", "api"); return err })
 
 	// Promote: pin production to the digest staging runs, then move main.
-	si := mustInstance(t, "pin-production", "pin-api")
+	si := mustInstance(t, "pin-production", "api")
 	patch := client.MergeFrom(si.DeepCopy())
 	si.Spec.Release = v1alpha1.Release{Type: v1alpha1.ReleasePin, Config: &v1alpha1.ReleaseConfig{Digest: staging}}
 	if err := k8s.Patch(t.Context(), si, patch); err != nil {
@@ -201,16 +272,16 @@ func TestPinRunsExactDigest(t *testing.T) {
 	}
 	pushImage(t, "pin/api")
 
-	eventually(t, deploymentImage("pin-production", "pin-api", fmt.Sprintf("%s/pin/api@%s", registryHost, staging)))
+	eventually(t, deploymentImage("pin-production", "api", fmt.Sprintf("%s/pin/api@%s", registryHost, staging)))
 
 	// A webhook for the moved tag leaves the pinned instance alone.
-	si = mustInstance(t, "pin-production", "pin-api")
+	si = mustInstance(t, "pin-production", "api")
 	patch = client.MergeFrom(si.DeepCopy())
 	si.Annotations = map[string]string{v1alpha1.AnnotationResolveRequested: "delivery-2"}
 	if err := k8s.Patch(t.Context(), si, patch); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, instanceStatus("pin-production", "pin-api", func(si *v1alpha1.ServiceInstance) error {
+	eventually(t, instanceStatus("pin-production", "api", func(si *v1alpha1.ServiceInstance) error {
 		if si.Status.ObservedGeneration != si.Generation {
 			return errors.New("not reconciled yet")
 		}
@@ -222,30 +293,30 @@ func TestPinRunsExactDigest(t *testing.T) {
 }
 
 func TestServiceRefWaitsForDependency(t *testing.T) {
-	newProject(t, "dep", "dep-staging")
+	newProject(t, "dep", "staging")
 	pushImage(t, "dep/web")
 	pushImage(t, "dep/cache")
-	newService(t, "dep-web", "dep", "dep/web", "main", func(s *v1alpha1.Service) {
+	newService(t, "web", "dep", "dep/web", "main", func(s *v1alpha1.Service) {
 		s.Spec.Env = []v1alpha1.EnvVar{{Name: "CACHE_URL", ValueFrom: &v1alpha1.EnvVarSource{
-			ServiceRef: &v1alpha1.ServiceRef{Name: "dep-cache", Output: v1alpha1.OutputInternalURL},
+			ServiceRef: &v1alpha1.ServiceRef{Name: "cache", Output: v1alpha1.OutputInternalURL},
 		}}}
 	})
 
-	eventually(t, instanceStatus("dep-staging", "dep-web", func(si *v1alpha1.ServiceInstance) error {
+	eventually(t, instanceStatus("dep-staging", "web", func(si *v1alpha1.ServiceInstance) error {
 		if si.Status.Phase != v1alpha1.PhasePending {
 			return fmt.Errorf("phase = %s", si.Status.Phase)
 		}
 		return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonDependencyNotReady)
 	}))
 
-	newService(t, "dep-cache", "dep", "dep/cache", "main", func(s *v1alpha1.Service) { s.Spec.Port = 6379 })
+	newService(t, "cache", "dep", "dep/cache", "main", func(s *v1alpha1.Service) { s.Spec.Port = 6379 })
 	eventually(t, func() error {
 		var d appsv1.Deployment
-		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "dep-staging", Name: "dep-web"}, &d); err != nil {
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: "dep-staging", Name: "web"}, &d); err != nil {
 			return err
 		}
 		env := d.Spec.Template.Spec.Containers[0].Env
-		if len(env) != 1 || env[0].Value != "http://dep-cache.dep-staging.svc:6379" {
+		if len(env) != 1 || env[0].Value != "http://cache.dep-staging.svc:6379" {
 			return fmt.Errorf("env = %+v", env)
 		}
 		return nil
@@ -253,18 +324,18 @@ func TestServiceRefWaitsForDependency(t *testing.T) {
 }
 
 func TestDomainsCreateHTTPRoute(t *testing.T) {
-	newProject(t, "dom", "dom-production")
+	newProject(t, "dom", "production")
 	pushImage(t, "dom/api")
-	newService(t, "dom-api", "dom", "dom/api", "main")
-	eventually(t, func() error { _, err := getInstance("dom-production", "dom-api"); return err })
+	newService(t, "api", "dom", "dom/api", "main")
+	eventually(t, func() error { _, err := getInstance("dom-production", "api"); return err })
 
-	si := mustInstance(t, "dom-production", "dom-api")
+	si := mustInstance(t, "dom-production", "api")
 	patch := client.MergeFrom(si.DeepCopy())
 	si.Spec.Domains = []string{"api.dom.test"}
 	if err := k8s.Patch(t.Context(), si, patch); err != nil {
 		t.Fatal(err)
 	}
-	key := client.ObjectKey{Namespace: "dom-production", Name: "dom-api"}
+	key := client.ObjectKey{Namespace: "dom-production", Name: "api"}
 	var route gatewayv1.HTTPRoute
 	eventually(t, func() error {
 		if err := k8s.Get(t.Context(), key, &route); err != nil {
@@ -278,14 +349,14 @@ func TestDomainsCreateHTTPRoute(t *testing.T) {
 			return fmt.Errorf("hostnames = %v", route.Spec.Hostnames)
 		}
 		backend := route.Spec.Rules[0].BackendRefs[0]
-		if backend.Name != "dom-api" || ptr.Deref(backend.Port, 0) != 8080 {
+		if backend.Name != "api" || ptr.Deref(backend.Port, 0) != 8080 {
 			return fmt.Errorf("backendRefs = %+v", route.Spec.Rules[0].BackendRefs)
 		}
 		return nil
 	})
 
 	t.Run("https url from the matching listener", func(t *testing.T) {
-		eventually(t, instanceStatus("dom-production", "dom-api", func(si *v1alpha1.ServiceInstance) error {
+		eventually(t, instanceStatus("dom-production", "api", func(si *v1alpha1.ServiceInstance) error {
 			if si.Status.URL != "https://api.dom.test" {
 				return fmt.Errorf("url = %q", si.Status.URL)
 			}
@@ -306,13 +377,13 @@ func TestDomainsCreateHTTPRoute(t *testing.T) {
 		if err := k8s.Status().Update(t.Context(), &route); err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, instanceStatus("dom-production", "dom-api", func(si *v1alpha1.ServiceInstance) error {
+		eventually(t, instanceStatus("dom-production", "api", func(si *v1alpha1.ServiceInstance) error {
 			return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonRouteNotAccepted)
 		}))
 	})
 
 	t.Run("removing domains removes the route", func(t *testing.T) {
-		si := mustInstance(t, "dom-production", "dom-api")
+		si := mustInstance(t, "dom-production", "api")
 		patch := client.MergeFrom(si.DeepCopy())
 		si.Spec.Domains = nil
 		if err := k8s.Patch(t.Context(), si, patch); err != nil {
@@ -323,11 +394,11 @@ func TestDomainsCreateHTTPRoute(t *testing.T) {
 }
 
 func TestResolveFailures(t *testing.T) {
-	newProject(t, "bad", "bad-staging")
+	newProject(t, "bad", "staging")
 
 	t.Run("missing tag fails", func(t *testing.T) {
-		newService(t, "bad-api", "bad", "bad/api", "nope")
-		eventually(t, instanceStatus("bad-staging", "bad-api", func(si *v1alpha1.ServiceInstance) error {
+		newService(t, "api", "bad", "bad/api", "nope")
+		eventually(t, instanceStatus("bad-staging", "api", func(si *v1alpha1.ServiceInstance) error {
 			if si.Status.Phase != v1alpha1.PhaseFailed {
 				return fmt.Errorf("phase = %s", si.Status.Phase)
 			}
@@ -337,16 +408,65 @@ func TestResolveFailures(t *testing.T) {
 
 	t.Run("missing pull secret waits", func(t *testing.T) {
 		pushImage(t, "bad/web")
-		newService(t, "bad-web", "bad", "bad/web", "main", func(s *v1alpha1.Service) {
-			s.Spec.Source.Config.PullSecretName = "missing"
+		newService(t, "web", "bad", "bad/web", "main", func(s *v1alpha1.Service) {
+			s.Spec.Source.Config.PullSecret = &v1alpha1.PullSecretRef{Name: "missing"}
 		})
-		eventually(t, instanceStatus("bad-staging", "bad-web", func(si *v1alpha1.ServiceInstance) error {
+		eventually(t, instanceStatus("bad-staging", "web", func(si *v1alpha1.ServiceInstance) error {
 			if si.Status.Phase != v1alpha1.PhasePending {
 				return fmt.Errorf("phase = %s", si.Status.Phase)
 			}
 			return readyIs(si.Status.Conditions, metav1.ConditionFalse, v1alpha1.ReasonPullSecretNotFound)
 		}))
 	})
+}
+
+func TestPullSecretScopes(t *testing.T) {
+	newProject(t, "reg", "staging")
+	create(t, dockerSecret("reg", "project-pull", nil))
+	create(t, dockerSecret(testOptions.OperatorNamespace, "shared-pull", map[string]string{v1alpha1.AnnotationAllowedProjects: "other, reg"}))
+	create(t, dockerSecret(testOptions.OperatorNamespace, "private-pull", map[string]string{v1alpha1.AnnotationAllowedProjects: "other"}))
+	create(t, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "reg", Name: "opaque"},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{"token": []byte("x")},
+	})
+
+	for _, tc := range []struct {
+		service string
+		ref     v1alpha1.PullSecretRef
+		reason  string
+	}{
+		{"project", v1alpha1.PullSecretRef{Name: "project-pull"}, ""},
+		{"shared", v1alpha1.PullSecretRef{Name: "shared-pull", Scope: v1alpha1.RegistryCluster}, ""},
+		{"private", v1alpha1.PullSecretRef{Name: "private-pull", Scope: v1alpha1.RegistryCluster}, v1alpha1.ReasonPullSecretNotAllowed},
+		{"wrongtype", v1alpha1.PullSecretRef{Name: "opaque"}, v1alpha1.ReasonPullSecretInvalid},
+		{"elsewhere", v1alpha1.PullSecretRef{Name: "project-pull", Scope: v1alpha1.RegistryCluster}, v1alpha1.ReasonPullSecretNotFound},
+	} {
+		t.Run(tc.service, func(t *testing.T) {
+			pushImage(t, "reg/"+tc.service)
+			newService(t, tc.service, "reg", "reg/"+tc.service, "main", func(s *v1alpha1.Service) {
+				s.Spec.Source.Config.PullSecret = &tc.ref
+			})
+			if tc.reason != "" {
+				eventually(t, instanceStatus("reg-staging", tc.service, func(si *v1alpha1.ServiceInstance) error {
+					return readyIs(si.Status.Conditions, metav1.ConditionFalse, tc.reason)
+				}))
+				return
+			}
+			eventually(t, func() error {
+				d, err := deployment("reg-staging", tc.service)
+				if err != nil {
+					return err
+				}
+				pull := d.Spec.Template.Spec.ImagePullSecrets
+				if len(pull) != 1 || pull[0].Name != tc.service+"-pull" {
+					return fmt.Errorf("imagePullSecrets = %v", pull)
+				}
+				var copied corev1.Secret
+				return k8s.Get(t.Context(), client.ObjectKey{Namespace: "reg-staging", Name: tc.service + "-pull"}, &copied)
+			})
+		})
+	}
 }
 
 // pushImage pushes a new random image to repo:main and returns its digest.
@@ -370,34 +490,36 @@ func pushImage(t *testing.T, repo string) string {
 	return digest.String()
 }
 
-func newProject(t *testing.T, project string, environments ...string) {
+// newProject creates a Project, waits for its namespace and creates its
+// Environments there.
+func newProject(t *testing.T, project string, environments ...string) *v1alpha1.Project {
 	t.Helper()
-	create(t, &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: project}})
+	p := &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: project}}
+	create(t, p)
+	eventually(t, projectActive(p))
 	for _, env := range environments {
 		newEnvironment(t, env, project)
 	}
+	return p
 }
 
-func newEnvironment(t *testing.T, name, project string) {
+func newEnvironment(t *testing.T, name, project string) *v1alpha1.Environment {
 	t.Helper()
-	env := &v1alpha1.Environment{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.EnvironmentSpec{Project: project},
-	}
+	env := &v1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: project}}
 	create(t, env)
 	eventually(t, envReady(env, metav1.ConditionTrue, v1alpha1.ReasonReconciled))
+	return env
 }
 
 func newService(t *testing.T, svcName, project, repo, tag string, edits ...func(*v1alpha1.Service)) *v1alpha1.Service {
 	t.Helper()
 	svc := &v1alpha1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: svcName},
+		ObjectMeta: metav1.ObjectMeta{Name: svcName, Namespace: project},
 		Spec: v1alpha1.ServiceSpec{
-			Project: project,
 			Source: v1alpha1.Source{
 				Type: v1alpha1.SourceGitHub,
 				Config: v1alpha1.SourceConfig{
-					Repo:  "acme/" + svcName,
+					Repo:  "acme/" + project + "-" + svcName,
 					Image: registryHost + "/" + repo,
 					Tag:   tag,
 				},
@@ -410,6 +532,23 @@ func newService(t *testing.T, svcName, project, repo, tag string, edits ...func(
 	}
 	create(t, svc)
 	return svc
+}
+
+func dockerSecret(namespace, name string, annotations map[string]string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Annotations: annotations},
+		Type:       corev1.SecretTypeDockerConfigJson,
+		Data:       map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{}}`)},
+	}
+}
+
+func hasInstanceLabels(si *v1alpha1.ServiceInstance, project, env, service string) error {
+	l := si.Labels
+	if l[v1alpha1.LabelProject] != project || l[v1alpha1.LabelEnvironment] != env || l[v1alpha1.LabelService] != service {
+		return fmt.Errorf("instance %s/%s labels = %v, want project %s, environment %s, service %s",
+			si.Namespace, si.Name, l, project, env, service)
+	}
+	return nil
 }
 
 // touch bumps an annotation so the object's watchers reconcile.
@@ -446,10 +585,10 @@ func instanceStatus(namespace, name string, check func(*v1alpha1.ServiceInstance
 	}
 }
 
-func serviceInstances(name string, want ...string) func() error {
+func serviceInstances(project, name string, want ...string) func() error {
 	return func() error {
 		var svc v1alpha1.Service
-		if err := k8s.Get(context.Background(), client.ObjectKey{Name: name}, &svc); err != nil {
+		if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: project, Name: name}, &svc); err != nil {
 			return err
 		}
 		if !slices.Equal(svc.Status.Instances, want) {
@@ -459,19 +598,25 @@ func serviceInstances(name string, want ...string) func() error {
 	}
 }
 
+func deployment(namespace, name string) (*appsv1.Deployment, error) {
+	var d appsv1.Deployment
+	err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &d)
+	return &d, err
+}
+
 func getDeployment(t *testing.T, namespace, name string) *appsv1.Deployment {
 	t.Helper()
-	var d appsv1.Deployment
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &d); err != nil {
+	d, err := deployment(namespace, name)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return &d
+	return d
 }
 
 func deploymentImage(namespace, name, want string) func() error {
 	return func() error {
-		var d appsv1.Deployment
-		if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &d); err != nil {
+		d, err := deployment(namespace, name)
+		if err != nil {
 			return err
 		}
 		if got := d.Spec.Template.Spec.Containers[0].Image; got != want {
@@ -483,8 +628,8 @@ func deploymentImage(namespace, name, want string) func() error {
 
 func deploymentReplicas(namespace, name string, want int32) func() error {
 	return func() error {
-		var d appsv1.Deployment
-		if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &d); err != nil {
+		d, err := deployment(namespace, name)
+		if err != nil {
 			return err
 		}
 		if got := ptr.Deref(d.Spec.Replicas, 0); got != want {

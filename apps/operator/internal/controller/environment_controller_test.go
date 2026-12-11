@@ -27,14 +27,14 @@ func TestEnvironmentLifecycle(t *testing.T) {
 			{Name: "B", Value: ptr.To("project")},
 		}},
 	}
+	create(t, project)
+	eventually(t, projectActive(project))
 	env := &v1alpha1.Environment{
-		ObjectMeta: metav1.ObjectMeta{Name: "life-dev"},
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "life"},
 		Spec: v1alpha1.EnvironmentSpec{
-			Project:   "life",
 			Variables: []v1alpha1.EnvVar{{Name: "B", Value: ptr.To("environment")}},
 		},
 	}
-	create(t, project)
 	create(t, env)
 
 	t.Run("becomes active", func(t *testing.T) {
@@ -64,21 +64,32 @@ func TestEnvironmentLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("namespace is labelled and owned", func(t *testing.T) {
+	t.Run("namespace is labelled and claimed by uid", func(t *testing.T) {
 		var ns corev1.Namespace
 		if err := k8s.Get(ctx, client.ObjectKey{Name: "life-dev"}, &ns); err != nil {
 			t.Fatal(err)
 		}
-		if ns.Labels[v1alpha1.LabelProject] != "life" || ns.Labels[v1alpha1.LabelEnvironment] != "life-dev" {
+		if ns.Labels[v1alpha1.LabelProject] != "life" || ns.Labels[v1alpha1.LabelEnvironment] != "dev" ||
+			ns.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedByValue {
 			t.Errorf("labels = %v", ns.Labels)
 		}
-		if !ownedBy(&ns, env.UID) {
-			t.Errorf("owner references = %+v, want environment %s", ns.OwnerReferences, env.UID)
+		if ns.Annotations[v1alpha1.AnnotationOwnerUID] != string(env.UID) {
+			t.Errorf("owner uid annotation = %q, want %q", ns.Annotations[v1alpha1.AnnotationOwnerUID], env.UID)
+		}
+		if len(ns.OwnerReferences) != 0 {
+			t.Errorf("namespace has owner references %v; a namespaced Environment cannot own it", ns.OwnerReferences)
 		}
 	})
 
 	t.Run("variables are merged, environment wins", func(t *testing.T) {
 		eventually(t, secretHas("life-dev", map[string]string{"A": "project", "B": "environment"}))
+		var s corev1.Secret
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "life-dev", Name: v1alpha1.EnvironmentVariablesSecret}, &s); err != nil {
+			t.Fatal(err)
+		}
+		if len(s.OwnerReferences) != 0 {
+			t.Errorf("secret has owner references %v", s.OwnerReferences)
+		}
 	})
 
 	t.Run("project variable changes reach the secret", func(t *testing.T) {
@@ -91,7 +102,7 @@ func TestEnvironmentLifecycle(t *testing.T) {
 	})
 
 	t.Run("project lists the environment", func(t *testing.T) {
-		eventually(t, projectEnvironments("life", "life-dev"))
+		eventually(t, projectEnvironments("life", "dev"))
 	})
 
 	t.Run("deleting removes the namespace, then the environment", func(t *testing.T) {
@@ -122,29 +133,30 @@ func TestEnvironmentLifecycle(t *testing.T) {
 }
 
 func TestEnvironmentWaitsForProject(t *testing.T) {
-	env := &v1alpha1.Environment{
-		ObjectMeta: metav1.ObjectMeta{Name: "late-dev"},
-		Spec:       v1alpha1.EnvironmentSpec{Project: "late"},
-	}
+	// A namespace labelled for a Project that does not exist.
+	create(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ghost", Labels: map[string]string{
+		v1alpha1.LabelManagedBy: v1alpha1.ManagedByValue,
+		v1alpha1.LabelProject:   "ghost",
+	}}})
+	env := &v1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "ghost"}}
 	create(t, env)
 	eventually(t, envReady(env, metav1.ConditionFalse, v1alpha1.ReasonProjectNotFound))
 
 	var ns corev1.Namespace
-	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "late-dev"}, &ns); !apierrors.IsNotFound(err) {
+	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "ghost-dev"}, &ns); !apierrors.IsNotFound(err) {
 		t.Fatalf("namespace created before project exists: %v", err)
 	}
-
-	create(t, &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "late"}})
-	eventually(t, envReady(env, metav1.ConditionTrue, v1alpha1.ReasonReconciled))
 }
 
 func TestEnvironmentNamespaceConflict(t *testing.T) {
-	create(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "taken-dev"}})
-	create(t, &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "taken"}})
-	env := &v1alpha1.Environment{
-		ObjectMeta: metav1.ObjectMeta{Name: "taken-dev"},
-		Spec:       v1alpha1.EnvironmentSpec{Project: "taken"},
-	}
+	newProject(t, "taken")
+	// Same labels the operator would set, but claimed by no Environment.
+	create(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "taken-dev", Labels: map[string]string{
+		v1alpha1.LabelManagedBy:   v1alpha1.ManagedByValue,
+		v1alpha1.LabelProject:     "taken",
+		v1alpha1.LabelEnvironment: "dev",
+	}}})
+	env := &v1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "taken"}}
 	create(t, env)
 	eventually(t, envReady(env, metav1.ConditionFalse, v1alpha1.ReasonNamespaceConflict))
 
@@ -152,8 +164,8 @@ func TestEnvironmentNamespaceConflict(t *testing.T) {
 	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "taken-dev"}, &ns); err != nil {
 		t.Fatal(err)
 	}
-	if len(ns.Labels) > 1 || len(ns.OwnerReferences) > 0 {
-		t.Errorf("foreign namespace was modified: labels %v, owners %v", ns.Labels, ns.OwnerReferences)
+	if _, ok := ns.Annotations[v1alpha1.AnnotationOwnerUID]; ok {
+		t.Errorf("foreign namespace was claimed: annotations %v", ns.Annotations)
 	}
 
 	// Deleting the Environment must leave the foreign namespace alone.
@@ -190,6 +202,18 @@ func envReady(env *v1alpha1.Environment, status metav1.ConditionStatus, reason s
 			return err
 		}
 		return readyIs(env.Status.Conditions, status, reason)
+	}
+}
+
+func projectActive(p *v1alpha1.Project) func() error {
+	return func() error {
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(p), p); err != nil {
+			return err
+		}
+		if p.Status.Phase != v1alpha1.ProjectActive {
+			return fmt.Errorf("project %s phase = %q", p.Name, p.Status.Phase)
+		}
+		return nil
 	}
 }
 

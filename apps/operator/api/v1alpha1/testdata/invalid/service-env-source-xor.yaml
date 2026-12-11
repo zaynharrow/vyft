@@ -2,9 +2,9 @@
 apiVersion: vyft.dev/v1alpha1
 kind: Service
 metadata:
-  name: acme-envsrc
+  name: envsrc
+  namespace: acme
 spec:
-  project: acme
   source:
     type: github
     config:
@@ -14,5 +14,5 @@ spec:
   env:
     - name: A
       valueFrom:
-        serviceRef: { name: acme-redis, output: host }
+        serviceRef: { name: redis, output: host }
         secretRef: { name: s, key: k }

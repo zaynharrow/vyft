@@ -23,6 +23,7 @@ const annotationVariablesHash = "vyft.dev/variables-hash"
 type workload struct {
 	instance      *v1alpha1.ServiceInstance
 	service       *v1alpha1.Service
+	environment   string
 	image         string
 	env           []*corev1ac.EnvVarApplyConfiguration
 	pullSecret    string
@@ -35,8 +36,8 @@ type workload struct {
 func (w workload) labels() map[string]string {
 	return map[string]string{
 		v1alpha1.LabelManagedBy:      v1alpha1.ManagedByValue,
-		v1alpha1.LabelProject:        w.service.Spec.Project,
-		v1alpha1.LabelEnvironment:    w.instance.Namespace,
+		v1alpha1.LabelProject:        w.service.Namespace,
+		v1alpha1.LabelEnvironment:    w.environment,
 		v1alpha1.LabelService:        w.instance.Name,
 		"app.kubernetes.io/name":     w.instance.Name,
 		"app.kubernetes.io/instance": w.instance.Namespace,

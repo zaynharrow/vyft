@@ -1,0 +1,30 @@
+# ServiceInstances live in an Environment's namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vyft-environment-namespace
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [vyft.dev]
+        apiVersions: ["*"]
+        operations: [CREATE]
+        resources: [serviceinstances]
+  variables:
+    - name: labels
+      expression: "has(namespaceObject.metadata.labels) ? namespaceObject.metadata.labels : {}"
+  validations:
+    - expression: >-
+        'app.kubernetes.io/managed-by' in variables.labels &&
+        variables.labels['app.kubernetes.io/managed-by'] == 'vyft-operator' &&
+        'vyft.dev/environment' in variables.labels
+      message: must be created in a Vyft environment namespace
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: vyft-environment-namespace
+spec:
+  policyName: vyft-environment-namespace
+  validationActions: [Deny]

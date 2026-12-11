@@ -3,9 +3,12 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"os"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -27,7 +30,10 @@ func main() {
 	flag.StringVar(&webhookAddr, "webhook-bind-address", ":9000", "Address the GitHub webhook receiver binds to; 0 disables it.")
 	opts := controller.Options{}
 	flag.StringVar(&opts.OperatorNamespace, "operator-namespace", envOr("POD_NAMESPACE", "vyft"),
-		"Namespace holding the pull and webhook Secrets that Services refer to.")
+		"Namespace holding shared registry Secrets, used by Services with pullSecret scope Cluster.")
+	var uiServiceAccount string
+	flag.StringVar(&uiServiceAccount, "ui-service-account", "",
+		"UI backend ServiceAccount as namespace/name, bound to the vyft-ui-namespace ClusterRole in every Vyft namespace; empty disables it.")
 	var gateway string
 	flag.StringVar(&gateway, "gateway", "",
 		"Gateway API Gateway that instance domains attach to, as namespace/name or namespace/name/listener.")
@@ -44,6 +50,10 @@ func main() {
 	var err error
 	if opts.Gateway, err = controller.ParseGateway(gateway); err != nil {
 		log.Error(err, "parse --gateway")
+		os.Exit(1)
+	}
+	if opts.UIServiceAccount, err = parseNamespacedName(uiServiceAccount); err != nil {
+		log.Error(err, "parse --ui-service-account")
 		os.Exit(1)
 	}
 
@@ -69,7 +79,7 @@ func main() {
 	}
 
 	ctx := ctrl.SetupSignalHandler()
-	if err := controller.Setup(ctx, mgr, opts, registry.Resolver{}); err != nil {
+	if err := controller.Setup(mgr, opts, registry.Resolver{}); err != nil {
 		log.Error(err, "set up controllers")
 		os.Exit(1)
 	}
@@ -79,7 +89,6 @@ func main() {
 			Client:    mgr.GetClient(),
 			APIReader: mgr.GetAPIReader(),
 			Recorder:  mgr.GetEventRecorder("vyft-webhook"),
-			Namespace: opts.OperatorNamespace,
 		}
 		if err := mgr.Add(&webhook.Server{Addr: webhookAddr, Receiver: receiver}); err != nil {
 			log.Error(err, "add webhook server")
@@ -101,6 +110,18 @@ func main() {
 		log.Error(err, "run manager")
 		os.Exit(1)
 	}
+}
+
+// parseNamespacedName parses "namespace/name"; empty is allowed.
+func parseNamespacedName(s string) (types.NamespacedName, error) {
+	if s == "" {
+		return types.NamespacedName{}, nil
+	}
+	ns, name, ok := strings.Cut(s, "/")
+	if !ok || ns == "" || name == "" || strings.Contains(name, "/") {
+		return types.NamespacedName{}, fmt.Errorf("%q must be namespace/name", s)
+	}
+	return types.NamespacedName{Namespace: ns, Name: name}, nil
 }
 
 func envOr(key, fallback string) string {

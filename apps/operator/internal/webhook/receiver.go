@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1alpha1 "github.com/zaynharrow/vyft/apps/operator/api/v1alpha1"
+	"github.com/zaynharrow/vyft/apps/operator/internal/controller"
 )
 
 // Path is where GitHub sends webhooks.
@@ -39,8 +40,6 @@ type Receiver struct {
 	// APIReader reads webhook Secrets, which are not cached.
 	APIReader client.Reader
 	Recorder  events.EventRecorder
-	// Namespace holds the webhook Secrets.
-	Namespace string
 }
 
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -120,10 +119,10 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if !slices.Contains(svc.Spec.Source.Trigger.Config.Events, v1alpha1.WebhookEvent(event)) {
 			continue
 		}
-		n, err := r.request(ctx, svc.Name, delivery)
+		n, err := r.request(ctx, &svc, delivery)
 		if err != nil {
 			// GitHub shows the failure; the delivery can be redelivered.
-			log.Error(err, "request resolve", "service", svc.Name)
+			log.Error(err, "request resolve", "project", svc.Namespace, "service", svc.Name)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
@@ -178,7 +177,7 @@ func (r *Receiver) verify(ctx context.Context, services []v1alpha1.Service, body
 	for _, svc := range services {
 		ref := svc.Spec.Source.Trigger.Config.SecretRef
 		var s corev1.Secret
-		if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: ref.Name}, &s); err != nil {
+		if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: svc.Namespace, Name: ref.Name}, &s); err != nil {
 			if client.IgnoreNotFound(err) != nil {
 				return nil, err
 			}
@@ -200,16 +199,16 @@ func (r *Receiver) verify(ctx context.Context, services []v1alpha1.Service, body
 // request annotates the service's tracking instances with the delivery ID.
 // Instances already annotated with it are skipped, so redelivered or
 // duplicate webhooks do nothing.
-func (r *Receiver) request(ctx context.Context, service, delivery string) (int, error) {
-	var list v1alpha1.ServiceInstanceList
-	if err := r.Client.List(ctx, &list); err != nil {
+func (r *Receiver) request(ctx context.Context, svc *v1alpha1.Service, delivery string) (int, error) {
+	instances, err := controller.InstancesOf(ctx, r.Client, svc.Namespace, svc.Name)
+	if err != nil {
 		return 0, err
 	}
 	n := 0
 	var errs []error
-	for i := range list.Items {
-		si := &list.Items[i]
-		if si.Spec.Service != service || si.Spec.Release.Type != v1alpha1.ReleaseTrack ||
+	for i := range instances {
+		si := &instances[i]
+		if si.Spec.Release.Type != v1alpha1.ReleaseTrack ||
 			si.Annotations[v1alpha1.AnnotationResolveRequested] == delivery {
 			continue
 		}

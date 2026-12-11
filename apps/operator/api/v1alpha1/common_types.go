@@ -24,13 +24,63 @@ const (
 	// status.lastResolvedRequest.
 	AnnotationResolveRequested = "vyft.dev/resolve-requested"
 
-	// FinalizerNamespace deletes an Environment's namespace when the
-	// Environment is deleted.
+	// FinalizerNamespace deletes the namespace a Project or Environment owns
+	// when it is deleted.
 	FinalizerNamespace = "vyft.dev/namespace"
+
+	// FinalizerInstances deletes a Service's ServiceInstances, which live in
+	// other namespaces and so cannot be garbage collected through owner
+	// references.
+	FinalizerInstances = "vyft.dev/instances"
+
+	// AnnotationOwnerUID records the UID of the Environment that owns a
+	// namespace. A namespace is only adopted when it matches.
+	AnnotationOwnerUID = "vyft.dev/owner-uid"
+
+	// AnnotationLastActor is set by the UI backend to the identity that last
+	// deployed, promoted or edited a ServiceInstance.
+	AnnotationLastActor = "vyft.dev/last-actor"
+
+	// AnnotationAllowedProjects on a shared registry Secret in the operator's
+	// namespace lists the Projects allowed to use it, comma separated. Unset
+	// or "*" allows every Project.
+	AnnotationAllowedProjects = "vyft.dev/projects"
+
+	// LabelPropagated marks RoleBindings the operator copied from a Project's
+	// namespace into its Environment namespaces.
+	LabelPropagated = "vyft.dev/propagated"
+
+	// AnnotationPropagatedFrom names the source RoleBinding of a copy.
+	AnnotationPropagatedFrom = "vyft.dev/propagated-from"
 
 	// FieldManager is the server-side apply field manager.
 	FieldManager = "vyft-operator"
 )
+
+// ClusterRoles that grant access to Vyft. A RoleBinding to one of them in a
+// Project's namespace covers the whole Project; one in an Environment's
+// namespace covers that Environment only.
+const (
+	RoleAdmin    = "vyft-admin"
+	RoleEditor   = "vyft-editor"
+	RoleDeployer = "vyft-deployer"
+	RoleViewer   = "vyft-viewer"
+
+	// UINamespaceRole is bound to the UI backend's ServiceAccount in every
+	// Vyft namespace.
+	UINamespaceRole = "vyft-ui-namespace"
+	// UIRoleBinding is the name of that RoleBinding.
+	UIRoleBinding = "vyft-ui"
+)
+
+// AccessRoles are the ClusterRoles the operator propagates from a Project's
+// namespace into its Environment namespaces.
+var AccessRoles = []string{RoleAdmin, RoleEditor, RoleDeployer, RoleViewer}
+
+// EnvironmentNamespace is the namespace of an Environment's ServiceInstances.
+func EnvironmentNamespace(project, environment string) string {
+	return project + "-" + environment
+}
 
 // Condition types.
 const (
@@ -49,10 +99,11 @@ const (
 	ReasonDependencyNotReady   = "DependencyNotReady"
 	ReasonServiceNotFound      = "ServiceNotFound"
 	ReasonEnvironmentNotFound  = "EnvironmentNotFound"
-	ReasonProjectMismatch      = "ProjectMismatch"
 	ReasonResolved             = "Resolved"
 	ReasonResolveFailed        = "ResolveFailed"
 	ReasonPullSecretNotFound   = "PullSecretNotFound"
+	ReasonPullSecretNotAllowed = "PullSecretNotAllowed"
+	ReasonPullSecretInvalid    = "PullSecretInvalid"
 	ReasonDeploying            = "Deploying"
 	ReasonAvailable            = "Available"
 	ReasonRolloutFailed        = "RolloutFailed"
@@ -106,7 +157,7 @@ const (
 	OutputURL         ServiceOutput = "url"
 )
 
-// ServiceRef points at another Service of the same Project.
+// ServiceRef points at another Service of the same Project by its name.
 type ServiceRef struct {
 	// Name of the Service.
 	// +required

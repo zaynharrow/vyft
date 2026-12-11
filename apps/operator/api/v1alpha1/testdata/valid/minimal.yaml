@@ -1,9 +1,9 @@
 apiVersion: vyft.dev/v1alpha1
 kind: Service
 metadata:
-  name: acme-web
+  name: web
+  namespace: acme
 spec:
-  project: acme
   source:
     type: github
     config:
@@ -14,9 +14,9 @@ spec:
 apiVersion: vyft.dev/v1alpha1
 kind: ServiceInstance
 metadata:
-  name: acme-web
+  name: web
   namespace: acme-staging
 spec:
-  service: acme-web
+  service: web
   release:
     type: track

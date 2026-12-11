@@ -51,12 +51,38 @@ type SourceConfig struct {
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`
 	Tag string `json:"tag,omitempty"`
 
-	// PullSecretName is a kubernetes.io/dockerconfigjson Secret in the
-	// operator's namespace. The operator uses it to resolve tags and copies it
-	// into each Environment's namespace for pulling.
+	// PullSecret is the registry credential used to resolve tags and pull
+	// the image. The operator copies it into each Environment's namespace.
 	// +optional
+	PullSecret *PullSecretRef `json:"pullSecret,omitempty"`
+}
+
+// RegistryScope says where a pull Secret lives.
+// +kubebuilder:validation:Enum=Project;Cluster
+type RegistryScope string
+
+// Registry scopes.
+const (
+	// RegistryProject is a Secret in the Project's namespace.
+	RegistryProject RegistryScope = "Project"
+	// RegistryCluster is a shared Secret in the operator's namespace. Its
+	// vyft.dev/projects annotation limits which Projects may use it.
+	RegistryCluster RegistryScope = "Cluster"
+)
+
+// PullSecretRef names a kubernetes.io/dockerconfigjson Secret.
+type PullSecretRef struct {
+	// Name of the Secret.
+	// +required
+	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
-	PullSecretName string `json:"pullSecretName,omitempty"`
+	Name string `json:"name"`
+
+	// Scope is Project for a Secret in the Project's namespace or Cluster for
+	// a shared Secret in the operator's namespace.
+	// +optional
+	// +kubebuilder:default=Project
+	Scope RegistryScope `json:"scope,omitempty"`
 }
 
 // TriggerType is what tells Vyft a new image is ready.
@@ -96,7 +122,7 @@ type TriggerConfig struct {
 	// +kubebuilder:validation:MinItems=1
 	Events []WebhookEvent `json:"events,omitempty"`
 
-	// SecretRef is the webhook secret, a key of a Secret in the operator's
+	// SecretRef is the webhook secret, a key of a Secret in the Service's
 	// namespace.
 	// +required
 	SecretRef SecretKeyRef `json:"secretRef"`
@@ -119,13 +145,6 @@ type HealthCheck struct {
 
 // ServiceSpec is the desired state of a Service.
 type ServiceSpec struct {
-	// Project is the name of the owning Project.
-	// +required
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=61
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="project is immutable"
-	Project string `json:"project"`
-
 	// DisplayName is the label shown in the UI. Defaults to metadata.name.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
@@ -165,7 +184,8 @@ type ServiceSpec struct {
 
 // ServiceStatus is the observed state of a Service.
 type ServiceStatus struct {
-	// Instances lists the Environments that hold an instance of this Service.
+	// Instances lists the names of the Environments that hold an instance of
+	// this Service.
 	// +optional
 	// +listType=set
 	Instances []string `json:"instances,omitempty"`
@@ -181,17 +201,16 @@ type ServiceStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
-// Service is an app defined once per Project. It gets one ServiceInstance in
-// every Environment of the project.
+// Service is an app defined once per Project, in the Project's namespace. It
+// gets one ServiceInstance with the same name in every Environment of the
+// project.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,categories=vyft
-// +kubebuilder:printcolumn:name="Project",type=string,JSONPath=`.spec.project`
+// +kubebuilder:resource:scope=Namespaced,categories=vyft
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.source.config.image`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit"
-// +kubebuilder:validation:XValidation:rule="self.metadata.name.startsWith(self.spec.project + '-')",message="name must start with the project name followed by '-'"
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63",message="name must be at most 63 characters"
 type Service struct {
 	metav1.TypeMeta   `json:",inline"`

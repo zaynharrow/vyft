@@ -47,12 +47,19 @@ func setReady(conditions *[]metav1.Condition, generation int64, status metav1.Co
 	})
 }
 
-// managedLabels are set on every object the operator creates for an
-// Environment.
-func managedLabels(env *v1alpha1.Environment) map[string]string {
+// projectLabels are set on a Project's namespace and on the RoleBindings the
+// operator creates for the Project.
+func projectLabels(project string) map[string]string {
 	return map[string]string{
-		v1alpha1.LabelManagedBy:   v1alpha1.ManagedByValue,
-		v1alpha1.LabelProject:     env.Spec.Project,
-		v1alpha1.LabelEnvironment: env.Name,
+		v1alpha1.LabelManagedBy: v1alpha1.ManagedByValue,
+		v1alpha1.LabelProject:   project,
 	}
+}
+
+// environmentLabels are set on every object the operator creates for an
+// Environment.
+func environmentLabels(project, environment string) map[string]string {
+	labels := projectLabels(project)
+	labels[v1alpha1.LabelEnvironment] = environment
+	return labels
 }

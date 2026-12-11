@@ -20,6 +20,9 @@ spec:
     - jsonPath: .spec.displayName
       name: Display Name
       type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
@@ -29,7 +32,9 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Project groups Environments and Services.
+        description: |-
+          Project groups Environments and Services. It owns a namespace with the same
+          name, where its Environments and Services live.
         properties:
           apiVersion:
             description: |-
@@ -142,8 +147,10 @@ spec:
             description: ProjectStatus is the observed state of a Project.
             properties:
               conditions:
-                description: 'Conditions: Ready, true once status.environments is
-                  current.'
+                description: |-
+                  Conditions: Ready, true once the namespace exists and
+                  status.environments is current; reasons NamespaceConflict,
+                  NamespaceTerminating, Terminating.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -209,11 +216,23 @@ spec:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
+              namespace:
+                description: Namespace holding this Project's Environments and Services.
+                type: string
               observedGeneration:
                 description: ObservedGeneration is the metadata.generation the status
                   was written for.
                 format: int64
                 type: integer
+              phase:
+                description: |-
+                  Phase is Pending until the namespace exists, Active after, and
+                  Terminating while the Project's namespaces are deleted.
+                enum:
+                - Pending
+                - Active
+                - Terminating
+                type: string
             type: object
         type: object
         x-kubernetes-validations:
@@ -223,9 +242,8 @@ spec:
         - message: name must be at most 61 characters so environment names fit in
             63
           rule: size(self.metadata.name) <= 61
-        - message: 'name ''kube'' is reserved: its environments would collide with
-            kube-system and other system namespaces'
-          rule: self.metadata.name != 'kube'
+        - message: 'name is reserved: default, kube, vyft and kube-* are system namespaces'
+          rule: '!(self.metadata.name in [''default'', ''kube'', ''vyft'']) && !self.metadata.name.startsWith(''kube-'')'
     served: true
     storage: true
     subresources:

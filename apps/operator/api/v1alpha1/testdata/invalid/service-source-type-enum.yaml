@@ -2,9 +2,9 @@
 apiVersion: vyft.dev/v1alpha1
 kind: Service
 metadata:
-  name: acme-gitlab
+  name: gitlab
+  namespace: acme
 spec:
-  project: acme
   source:
     type: gitlab
     config:

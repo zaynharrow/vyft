@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,8 +18,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -46,6 +50,7 @@ var (
 // testOptions are the reconciler options the tests run with.
 var testOptions = controller.Options{
 	OperatorNamespace: "vyft",
+	UIServiceAccount:  types.NamespacedName{Namespace: "vyft", Name: "vyft-ui"},
 	Gateway:           controller.Gateway{Namespace: "gateway-system", Name: "public"},
 }
 
@@ -93,7 +98,7 @@ func run(m *testing.M) int {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := controller.Setup(ctx, mgr, testOptions, registry.Resolver{Insecure: true}); err != nil {
+	if err := controller.Setup(mgr, testOptions, registry.Resolver{Insecure: true}); err != nil {
 		fmt.Fprintf(os.Stderr, "set up controllers: %v\n", err)
 		return 1
 	}
@@ -118,7 +123,60 @@ func run(m *testing.M) int {
 			return 1
 		}
 	}
+	if err := installPolicies(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "install admission policies: %v\n", err)
+		return 1
+	}
 	return m.Run()
+}
+
+// installPolicies applies the admission policies the chart ships, so tests
+// create objects the way a real cluster accepts them.
+func installPolicies(ctx context.Context) error {
+	files, err := filepath.Glob("../../config/policy/*.yaml")
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		f, err := os.Open(file)
+		if err != nil {
+			return err
+		}
+		dec := utilyaml.NewYAMLOrJSONDecoder(f, 4096)
+		for {
+			var m map[string]any
+			if err := dec.Decode(&m); err != nil {
+				_ = f.Close()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				return fmt.Errorf("decode %s: %w", file, err)
+			}
+			if m == nil {
+				continue
+			}
+			if err := k8s.Create(ctx, &unstructured.Unstructured{Object: m}); err != nil {
+				_ = f.Close()
+				return fmt.Errorf("%s: %w", file, err)
+			}
+		}
+	}
+
+	probe := func() *v1alpha1.Environment {
+		return &v1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe", Namespace: "default"}}
+	}
+	deadline := time.Now().Add(time.Minute)
+	for time.Now().Before(deadline) {
+		err := k8s.Create(ctx, probe())
+		if err != nil && strings.Contains(err.Error(), "must be created in a Vyft project namespace") {
+			return nil
+		}
+		if err == nil {
+			_ = k8s.Delete(ctx, probe())
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return errors.New("admission policies not enforced after a minute")
 }
 
 // fixtures are the operator namespace and a Gateway with an HTTP listener

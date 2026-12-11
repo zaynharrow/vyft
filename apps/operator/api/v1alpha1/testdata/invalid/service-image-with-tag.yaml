@@ -2,9 +2,9 @@
 apiVersion: vyft.dev/v1alpha1
 kind: Service
 metadata:
-  name: acme-tagged
+  name: tagged
+  namespace: acme
 spec:
-  project: acme
   source:
     type: github
     config:

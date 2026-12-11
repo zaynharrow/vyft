@@ -13,7 +13,7 @@ object is applied.
 
 ## Project
 
-Project groups Environments and Services.
+Project groups Environments and Services. It owns a namespace with the same name, where its Environments and Services live.
 
 Cluster-scoped. Plural `projects`.
 
@@ -21,7 +21,7 @@ Rules:
 
 - `self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')`: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
 - `size(self.metadata.name) <= 61`: name must be at most 61 characters so environment names fit in 63
-- `self.metadata.name != 'kube'`: name 'kube' is reserved: its environments would collide with kube-system and other system namespaces
+- `!(self.metadata.name in ['default', 'kube', 'vyft']) && !self.metadata.name.startsWith('kube-')`: name is reserved: default, kube, vyft and kube-* are system namespaces
 
 ### spec
 
@@ -43,28 +43,28 @@ Rules:
 
 | Field | Type | Description | Validation |
 |---|---|---|---|
-| `status.conditions` | []object | Conditions: Ready, true once status.environments is current. |  |
+| `status.conditions` | []object | Conditions: Ready, true once the namespace exists and status.environments is current; reasons NamespaceConflict, NamespaceTerminating, Terminating. |  |
 | `status.environments` | []string | Environments lists the names of the Environments of this project. |  |
+| `status.namespace` | string | Namespace holding this Project's Environments and Services. |  |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
+| `status.phase` | string | Phase is Pending until the namespace exists, Active after, and Terminating while the Project's namespaces are deleted. | one of `Pending`, `Active`, `Terminating` |
 
 ## Environment
 
-Environment is one copy of a Project, such as staging or production. Each Environment gets a namespace with the same name.
+Environment is one copy of a Project, such as staging or production. It lives in the Project's namespace and gets the namespace <project>-<environment> for its ServiceInstances.
 
-Cluster-scoped. Plural `environments`.
+Namespaced. Plural `environments`.
 
 Rules:
 
 - `self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')`: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
-- `self.metadata.name.startsWith(self.spec.project + '-')`: name must start with the project name followed by '-'
-- `size(self.metadata.name) <= 63`: name must be at most 63 characters
+- `size(self.metadata.name) <= 61`: name must be at most 61 characters
 
 ### spec
 
 | Field | Type | Description | Validation |
 |---|---|---|---|
 | `spec.displayName` | string | DisplayName is the label shown in the UI. Defaults to metadata.name. | max length 63 |
-| `spec.project` | string | Project is the name of the owning Project. | required; min length 1; max length 61; immutable |
 | `spec.variables` | []object | Variables are injected into every Service in this Environment and override Project variables with the same name. Only plain values are supported. | max items 256; `self.all(v, has(v.value))`: environment variables support only value; use valueFrom in Service or ServiceInstance env |
 | `spec.variables[].name` | string | Name of the variable. | required; max length 256; pattern `^[A-Za-z_][A-Za-z0-9_]*$` |
 | `spec.variables[].value` | string | Value is a plain value. | max length 32768 |
@@ -87,14 +87,13 @@ Rules:
 
 ## Service
 
-Service is an app defined once per Project. It gets one ServiceInstance in every Environment of the project.
+Service is an app defined once per Project, in the Project's namespace. It gets one ServiceInstance with the same name in every Environment of the project.
 
-Cluster-scoped. Plural `services`.
+Namespaced. Plural `services`.
 
 Rules:
 
 - `self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')`: name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit
-- `self.metadata.name.startsWith(self.spec.project + '-')`: name must start with the project name followed by '-'
 - `size(self.metadata.name) <= 63`: name must be at most 63 characters
 
 ### spec
@@ -116,7 +115,6 @@ Rules:
 | `spec.healthCheck.path` | string | Path to probe. | required; max length 1024; pattern `^/` |
 | `spec.healthCheck.port` | integer | Port to probe. Defaults to the Service's port. | min 1; max 65535 |
 | `spec.port` | integer | Port the container listens on. | required; min 1; max 65535 |
-| `spec.project` | string | Project is the name of the owning Project. | required; min length 1; max length 61; immutable |
 | `spec.replicas` | integer | Replicas is the default replica count of every instance. | default `1`; min 0 |
 | `spec.resources` | object | Resources are the default resources of every instance. |  |
 | `spec.resources.cpu` | quantity | CPU per replica, e.g. 250m. |  |
@@ -124,13 +122,15 @@ Rules:
 | `spec.source` | object | Source is where the Service's image comes from. | required |
 | `spec.source.config` | object | Config for the source type. | required |
 | `spec.source.config.image` | string | Image is the image repository without tag or digest, including the registry host, e.g. ghcr.io/acme/api. | required; max length 255; pattern `^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$` |
-| `spec.source.config.pullSecretName` | string | PullSecretName is a kubernetes.io/dockerconfigjson Secret in the operator's namespace. The operator uses it to resolve tags and copies it into each Environment's namespace for pulling. | max length 253 |
+| `spec.source.config.pullSecret` | object | PullSecret is the registry credential used to resolve tags and pull the image. The operator copies it into each Environment's namespace. |  |
+| `spec.source.config.pullSecret.name` | string | Name of the Secret. | required; min length 1; max length 253 |
+| `spec.source.config.pullSecret.scope` | string | Scope is Project for a Secret in the Project's namespace or Cluster for a shared Secret in the operator's namespace. | default `"Project"`; one of `Project`, `Cluster` |
 | `spec.source.config.repo` | string | Repo is the GitHub repository as owner/name. Webhooks from this repo belong to the Service. | required; max length 140; pattern `^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$` |
 | `spec.source.config.tag` | string | Tag is the default tag instances track. | default `"latest"`; max length 128; pattern `^[A-Za-z0-9_][A-Za-z0-9_.-]*$` |
 | `spec.source.trigger` | object | Trigger redeploys tracking instances when a new image is ready. Without a trigger, instances deploy only when created or changed. |  |
 | `spec.source.trigger.config` | object | Config for the trigger type. | required |
 | `spec.source.trigger.config.events` | []string | Events that trigger a deploy. | default `["registry_package"]`; min items 1; each item: one of `registry_package`, `workflow_run` |
-| `spec.source.trigger.config.secretRef` | object | SecretRef is the webhook secret, a key of a Secret in the operator's namespace. | required |
+| `spec.source.trigger.config.secretRef` | object | SecretRef is the webhook secret, a key of a Secret in the Service's namespace. | required |
 | `spec.source.trigger.config.secretRef.key` | string | Key within the Secret. | required; min length 1; max length 253 |
 | `spec.source.trigger.config.secretRef.name` | string | Name of the Secret. | required; min length 1; max length 253 |
 | `spec.source.trigger.type` | string | Type of trigger. Only githubWebhook is supported in v1alpha1. | required; one of `githubWebhook` |
@@ -141,7 +141,7 @@ Rules:
 | Field | Type | Description | Validation |
 |---|---|---|---|
 | `status.conditions` | []object | Conditions: Ready; reason ProjectNotFound when the Project is missing. |  |
-| `status.instances` | []string | Instances lists the Environments that hold an instance of this Service. |  |
+| `status.instances` | []string | Instances lists the names of the Environments that hold an instance of this Service. |  |
 | `status.observedGeneration` | integer | ObservedGeneration is the metadata.generation the status was written for. |  |
 
 ## ServiceInstance

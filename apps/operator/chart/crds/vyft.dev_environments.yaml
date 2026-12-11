@@ -14,11 +14,11 @@ spec:
     listKind: EnvironmentList
     plural: environments
     singular: environment
-  scope: Cluster
+  scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.project
-      name: Project
+    - jsonPath: .status.namespace
+      name: Namespace
       type: string
     - jsonPath: .status.phase
       name: Phase
@@ -33,8 +33,9 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          Environment is one copy of a Project, such as staging or production. Each
-          Environment gets a namespace with the same name.
+          Environment is one copy of a Project, such as staging or production. It
+          lives in the Project's namespace and gets the namespace
+          <project>-<environment> for its ServiceInstances.
         properties:
           apiVersion:
             description: |-
@@ -61,14 +62,6 @@ spec:
                   metadata.name.
                 maxLength: 63
                 type: string
-              project:
-                description: Project is the name of the owning Project.
-                maxLength: 61
-                minLength: 1
-                type: string
-                x-kubernetes-validations:
-                - message: project is immutable
-                  rule: self == oldSelf
               variables:
                 description: |-
                   Variables are injected into every Service in this Environment and
@@ -151,8 +144,6 @@ spec:
                 - message: environment variables support only value; use valueFrom
                     in Service or ServiceInstance env
                   rule: self.all(v, has(v.value))
-            required:
-            - project
             type: object
           status:
             description: EnvironmentStatus is the observed state of an Environment.
@@ -238,17 +229,13 @@ spec:
                 - Terminating
                 type: string
             type: object
-        required:
-        - spec
         type: object
         x-kubernetes-validations:
         - message: name must be lowercase letters, digits and '-', start with a letter
             and end with a letter or digit
           rule: self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
-        - message: name must start with the project name followed by '-'
-          rule: self.metadata.name.startsWith(self.spec.project + '-')
-        - message: name must be at most 63 characters
-          rule: size(self.metadata.name) <= 63
+        - message: name must be at most 61 characters
+          rule: size(self.metadata.name) <= 61
     served: true
     storage: true
     subresources:

@@ -3,5 +3,4 @@ apiVersion: vyft.dev/v1alpha1
 kind: Environment
 metadata:
   name: acme_staging
-spec:
-  project: acme
+  namespace: acme

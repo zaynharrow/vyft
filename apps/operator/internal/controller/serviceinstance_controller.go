@@ -71,37 +71,46 @@ func (r *ServiceInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 }
 
 func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.ServiceInstance, st *instanceStatus) (ctrl.Result, error) {
-	var svc v1alpha1.Service
-	if err := r.Get(ctx, client.ObjectKey{Name: si.Spec.Service}, &svc); err != nil {
-		if apierrors.IsNotFound(err) {
-			st.wait(v1alpha1.ReasonServiceNotFound, fmt.Sprintf("service %q does not exist", si.Spec.Service))
-			return ctrl.Result{}, nil
-		}
+	// The namespace's labels say which Project and Environment it belongs to.
+	var ns corev1.Namespace
+	if err := r.Get(ctx, client.ObjectKey{Name: si.Namespace}, &ns); err != nil {
 		return ctrl.Result{}, err
 	}
-	var env v1alpha1.Environment
-	if err := r.Get(ctx, client.ObjectKey{Name: si.Namespace}, &env); err != nil {
-		if apierrors.IsNotFound(err) {
-			st.wait(v1alpha1.ReasonEnvironmentNotFound, fmt.Sprintf("namespace %q is not an environment", si.Namespace))
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, err
-	}
-	if env.Spec.Project != svc.Spec.Project {
-		st.fail(v1alpha1.ReasonProjectMismatch, fmt.Sprintf("service %q belongs to project %q, environment %q to project %q",
-			svc.Name, svc.Spec.Project, env.Name, env.Spec.Project))
+	key, ok := environmentForNamespace(&ns)
+	if !ok {
+		st.wait(v1alpha1.ReasonEnvironmentNotFound, fmt.Sprintf("namespace %q is not a Vyft environment namespace", si.Namespace))
 		return ctrl.Result{}, nil
+	}
+	project := key.Namespace
+	if err := r.ensureLabels(ctx, si, instanceLabels(project, key.Name, si.Spec.Service)); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	var env v1alpha1.Environment
+	if err := r.Get(ctx, key, &env); err != nil {
+		if apierrors.IsNotFound(err) {
+			st.wait(v1alpha1.ReasonEnvironmentNotFound, fmt.Sprintf("environment %q does not exist in project %q", key.Name, project))
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	var svc v1alpha1.Service
+	if err := r.Get(ctx, client.ObjectKey{Namespace: project, Name: si.Spec.Service}, &svc); err != nil {
+		if apierrors.IsNotFound(err) {
+			st.wait(v1alpha1.ReasonServiceNotFound, fmt.Sprintf("service %q does not exist in project %q", si.Spec.Service, project))
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
 	}
 
 	// 1. Resolve the release.
-	pullSecret, err := r.pullSecret(ctx, &svc)
+	pullSecret, reason, message, err := r.pullSecret(ctx, &svc)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if pullSecret == nil && svc.Spec.Source.Config.PullSecretName != "" {
-		st.source(false, v1alpha1.ReasonPullSecretNotFound, fmt.Sprintf("secret %q not found in namespace %q",
-			svc.Spec.Source.Config.PullSecretName, r.OperatorNamespace))
-		st.wait(v1alpha1.ReasonPullSecretNotFound, "waiting for the pull secret")
+	if reason != "" {
+		st.source(false, reason, message)
+		st.wait(reason, "waiting for a usable pull secret")
 		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
 	r.resolve(ctx, si, &svc, pullSecret, st)
@@ -127,10 +136,11 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 
 	// 3. Deploy.
 	w := workload{
-		instance: si,
-		service:  &svc,
-		image:    st.Image,
-		env:      envVars,
+		instance:    si,
+		service:     &svc,
+		environment: env.Name,
+		image:       st.Image,
+		env:         envVars,
 	}
 	if w.variablesHash, err = r.variablesHash(ctx, si.Namespace); err != nil {
 		return ctrl.Result{}, err
@@ -182,21 +192,73 @@ func (r *ServiceInstanceReconciler) reconcile(ctx context.Context, si *v1alpha1.
 	return ctrl.Result{}, nil
 }
 
-// pullSecret reads the Service's pull secret from the operator's namespace.
-// It returns nil when none is set or it does not exist.
-func (r *ServiceInstanceReconciler) pullSecret(ctx context.Context, svc *v1alpha1.Service) (*corev1.Secret, error) {
-	name := svc.Spec.Source.Config.PullSecretName
-	if name == "" {
-		return nil, nil
+// ensureLabels keeps the labels that link an instance to its Project,
+// Environment and Service, including on instances created by hand.
+func (r *ServiceInstanceReconciler) ensureLabels(ctx context.Context, si *v1alpha1.ServiceInstance, want map[string]string) error {
+	base := si.DeepCopy()
+	changed := false
+	for k, v := range want {
+		if si.Labels[k] != v {
+			if si.Labels == nil {
+				si.Labels = map[string]string{}
+			}
+			si.Labels[k] = v
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return r.Patch(ctx, si, client.MergeFrom(base))
+}
+
+// pullSecret reads the Service's pull secret: from the Project's namespace,
+// or for scope Cluster from the operator's namespace if the Secret allows the
+// Project. It returns a reason and message when the Secret cannot be used.
+func (r *ServiceInstanceReconciler) pullSecret(ctx context.Context, svc *v1alpha1.Service) (
+	secret *corev1.Secret, reason, message string, err error,
+) {
+	ref := svc.Spec.Source.Config.PullSecret
+	if ref == nil {
+		return nil, "", "", nil
+	}
+	namespace := svc.Namespace
+	if ref.Scope == v1alpha1.RegistryCluster {
+		namespace = r.OperatorNamespace
 	}
 	var s corev1.Secret
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: r.OperatorNamespace, Name: name}, &s); err != nil {
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, &s); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, nil
+			return nil, v1alpha1.ReasonPullSecretNotFound,
+				fmt.Sprintf("secret %q not found in namespace %q", ref.Name, namespace), nil
 		}
-		return nil, err
+		return nil, "", "", err
 	}
-	return &s, nil
+	if s.Type != corev1.SecretTypeDockerConfigJson {
+		return nil, v1alpha1.ReasonPullSecretInvalid,
+			fmt.Sprintf("secret %s/%s has type %q, want %q", namespace, ref.Name, s.Type, corev1.SecretTypeDockerConfigJson), nil
+	}
+	if ref.Scope == v1alpha1.RegistryCluster && !allowsProject(&s, svc.Namespace) {
+		return nil, v1alpha1.ReasonPullSecretNotAllowed,
+			fmt.Sprintf("shared secret %s/%s does not allow project %q (annotation %s)",
+				namespace, ref.Name, svc.Namespace, v1alpha1.AnnotationAllowedProjects), nil
+	}
+	return &s, "", "", nil
+}
+
+// allowsProject reports whether a shared registry Secret may be used by the
+// project, per its vyft.dev/projects annotation.
+func allowsProject(s *corev1.Secret, project string) bool {
+	allowed, ok := s.Annotations[v1alpha1.AnnotationAllowedProjects]
+	if !ok || strings.TrimSpace(allowed) == "*" {
+		return true
+	}
+	for p := range strings.SplitSeq(allowed, ",") {
+		if strings.TrimSpace(p) == project {
+			return true
+		}
+	}
+	return false
 }
 
 // resolve sets st.Digest and st.Image. Pinned instances use their digest.
@@ -413,9 +475,9 @@ func (r *ServiceInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Service changes reach all its instances.
 		Watches(&v1alpha1.Service{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
-				instances, err := instancesOf(ctx, r, obj.GetName())
+				instances, err := InstancesOf(ctx, r, obj.GetNamespace(), obj.GetName())
 				if err != nil {
-					ctrl.LoggerFrom(ctx).Error(err, "list instances", "service", obj.GetName())
+					ctrl.LoggerFrom(ctx).Error(err, "list instances", "project", obj.GetNamespace(), "service", obj.GetName())
 					return nil
 				}
 				return requests(instances)
@@ -423,6 +485,14 @@ func (r *ServiceInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A new Environment unblocks instances already in its namespace.
 		Watches(&v1alpha1.Environment{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, obj client.Object) []reconcile.Request {
+				return r.namespaceInstances(ctx, v1alpha1.EnvironmentNamespace(obj.GetNamespace(), obj.GetName()))
+			})).
+		// Namespace labels tell an instance which Environment it belongs to.
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(
+			func(ctx context.Context, obj client.Object) []reconcile.Request {
+				if _, ok := environmentForNamespace(obj.(*corev1.Namespace)); !ok {
+					return nil
+				}
 				return r.namespaceInstances(ctx, obj.GetName())
 			})).
 		// Outputs of one instance feed serviceRefs of the others in its

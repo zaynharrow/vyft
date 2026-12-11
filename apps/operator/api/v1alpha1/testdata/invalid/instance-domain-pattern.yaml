@@ -2,10 +2,10 @@
 apiVersion: vyft.dev/v1alpha1
 kind: ServiceInstance
 metadata:
-  name: acme-a6
+  name: a6
   namespace: acme-staging
 spec:
-  service: acme-a6
+  service: a6
   release:
     type: track
   domains: [Api.Acme.com]

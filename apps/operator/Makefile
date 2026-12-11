@@ -14,6 +14,8 @@ manifests: ## Generate CRDs and RBAC from markers, and copy them into the chart.
 	rm -f chart/crds/*.yaml
 	cp config/crd/bases/*.yaml chart/crds/
 	cp config/rbac/role.yaml chart/files/clusterrole.yaml
+	rm -rf chart/files/policy && mkdir -p chart/files/policy
+	cp config/policy/*.yaml chart/files/policy/
 	$(MAKE) docs
 
 .PHONY: docs

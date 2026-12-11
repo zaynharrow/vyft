@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	namespace = "vyft"
-	secret    = "s3cret"
+	secret     = "s3cret"
+	shopSecret = "shop-s3cret"
 	published = `{"action":"published","repository":{"full_name":"Acme/API"}}`
 )
 
@@ -44,7 +44,7 @@ func TestReceiver(t *testing.T) {
 		{
 			name: "registry_package published deploys tracking instances", event: "registry_package",
 			body: published, signWith: secret, wantStatus: http.StatusAccepted,
-			wantAnnotated: []string{"acme-staging/acme-api"},
+			wantAnnotated: []string{"acme-staging/api"},
 		},
 		{
 			name: "wrong signature is rejected", event: "registry_package",
@@ -82,13 +82,13 @@ func TestReceiver(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := fixtures(t)
 			rec := events.NewFakeRecorder(10)
-			r := &webhook.Receiver{Client: c, APIReader: c, Recorder: rec, Namespace: namespace}
+			r := &webhook.Receiver{Client: c, APIReader: c, Recorder: rec}
 
 			w := deliver(r, tt.event, "delivery-1", tt.body, tt.signWith)
 			if w.Code != tt.wantStatus {
 				t.Fatalf("status = %d (%s), want %d", w.Code, strings.TrimSpace(w.Body.String()), tt.wantStatus)
 			}
-			for _, key := range []string{"acme-staging/acme-api", "acme-production/acme-api", "acme-staging/acme-worker"} {
+			for _, key := range []string{"acme-staging/api", "acme-production/api", "acme-staging/worker", "shop-staging/api"} {
 				got := annotation(t, c, key)
 				want := ""
 				if slices.Contains(tt.wantAnnotated, key) {
@@ -107,7 +107,7 @@ func TestReceiver(t *testing.T) {
 
 func TestReceiverIgnoresRepeatedDelivery(t *testing.T) {
 	c := fixtures(t)
-	r := &webhook.Receiver{Client: c, APIReader: c, Recorder: events.NewFakeRecorder(10), Namespace: namespace}
+	r := &webhook.Receiver{Client: c, APIReader: c, Recorder: events.NewFakeRecorder(10)}
 
 	if w := deliver(r, "registry_package", "delivery-1", published, secret); !strings.Contains(w.Body.String(), "requested 1") {
 		t.Fatalf("first delivery: %s", w.Body.String())
@@ -117,6 +117,24 @@ func TestReceiverIgnoresRepeatedDelivery(t *testing.T) {
 	}
 	if w := deliver(r, "registry_package", "delivery-2", published, secret); !strings.Contains(w.Body.String(), "requested 1") {
 		t.Fatalf("new delivery: %s", w.Body.String())
+	}
+}
+
+// A repo can feed Services in several projects; only the project whose
+// secret signed the delivery deploys.
+func TestReceiverOnlyDeploysVerifiedProject(t *testing.T) {
+	c := fixtures(t)
+	r := &webhook.Receiver{Client: c, APIReader: c, Recorder: events.NewFakeRecorder(10)}
+
+	w := deliver(r, "registry_package", "delivery-shop", published, shopSecret)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "requested 1") {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if got := annotation(t, c, "shop-staging/api"); got != "delivery-shop" {
+		t.Errorf("shop instance annotation = %q", got)
+	}
+	if got := annotation(t, c, "acme-staging/api"); got != "" {
+		t.Errorf("acme instance with the same name was deployed: %q", got)
 	}
 }
 
@@ -134,19 +152,19 @@ func deliver(r http.Handler, event, delivery, body, key string) *httptest.Respon
 	return w
 }
 
-// fixtures: acme-api tracks in staging and is pinned in production; acme-worker
-// uses the same repo with a different secret.
+// fixtures: in project acme, api tracks in staging and is pinned in
+// production, and worker uses the same repo with a different secret. Project
+// shop has its own api Service on the same repo with its own secret.
 func fixtures(t *testing.T) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
 
-	service := func(name, secretName string) *v1alpha1.Service {
+	service := func(project, name, secretName string) *v1alpha1.Service {
 		return &v1alpha1.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
+			ObjectMeta: metav1.ObjectMeta{Namespace: project, Name: name},
 			Spec: v1alpha1.ServiceSpec{
-				Project: "acme",
 				Source: v1alpha1.Source{
 					Type:   v1alpha1.SourceGitHub,
 					Config: v1alpha1.SourceConfig{Repo: "acme/api", Image: "ghcr.io/acme/api", Tag: "main"},
@@ -162,28 +180,40 @@ func fixtures(t *testing.T) client.Client {
 			},
 		}
 	}
-	instance := func(namespace, name string, release v1alpha1.Release) *v1alpha1.ServiceInstance {
+	instance := func(project, env, name string, release v1alpha1.Release) *v1alpha1.ServiceInstance {
 		return &v1alpha1.ServiceInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-			Spec:       v1alpha1.ServiceInstanceSpec{Service: name, Release: release},
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: v1alpha1.EnvironmentNamespace(project, env),
+				Name:      name,
+				Labels: map[string]string{
+					v1alpha1.LabelProject:     project,
+					v1alpha1.LabelEnvironment: env,
+					v1alpha1.LabelService:     name,
+				},
+			},
+			Spec: v1alpha1.ServiceInstanceSpec{Service: name, Release: release},
 		}
 	}
-	webhookSecret := func(name, value string) *corev1.Secret {
+	webhookSecret := func(project, name, value string) *corev1.Secret {
 		return &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			ObjectMeta: metav1.ObjectMeta{Namespace: project, Name: name},
 			Data:       map[string][]byte{"secret": []byte(value)},
 		}
 	}
 
+	track := v1alpha1.Release{Type: v1alpha1.ReleaseTrack}
 	pin := v1alpha1.Release{Type: v1alpha1.ReleasePin, Config: &v1alpha1.ReleaseConfig{Digest: "sha256:" + strings.Repeat("a", 64)}}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		service("acme-api", "github-webhook"),
-		service("acme-worker", "worker-webhook"),
-		webhookSecret("github-webhook", secret),
-		webhookSecret("worker-webhook", "another"),
-		instance("acme-staging", "acme-api", v1alpha1.Release{Type: v1alpha1.ReleaseTrack}),
-		instance("acme-production", "acme-api", pin),
-		instance("acme-staging", "acme-worker", v1alpha1.Release{Type: v1alpha1.ReleaseTrack}),
+		service("acme", "api", "github-webhook"),
+		service("acme", "worker", "worker-webhook"),
+		service("shop", "api", "github-webhook"),
+		webhookSecret("acme", "github-webhook", secret),
+		webhookSecret("acme", "worker-webhook", "another"),
+		webhookSecret("shop", "github-webhook", shopSecret),
+		instance("acme", "staging", "api", track),
+		instance("acme", "production", "api", pin),
+		instance("acme", "staging", "worker", track),
+		instance("shop", "staging", "api", track),
 	).Build()
 }
 

@@ -1,0 +1,10 @@
+# error: must be created in a Vyft environment namespace
+apiVersion: vyft.dev/v1alpha1
+kind: ServiceInstance
+metadata:
+  name: api
+  namespace: acme
+spec:
+  service: api
+  release:
+    type: track

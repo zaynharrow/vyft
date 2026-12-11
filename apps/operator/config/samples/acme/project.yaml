@@ -1,0 +1,10 @@
+# Apply first: the operator creates the namespace "acme" for the Project.
+apiVersion: vyft.dev/v1alpha1
+kind: Project
+metadata:
+  name: acme
+spec:
+  displayName: Acme Web Shop
+  variables:
+    - name: LOG_LEVEL
+      value: info

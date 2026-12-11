@@ -6,13 +6,6 @@ import (
 
 // EnvironmentSpec is the desired state of an Environment.
 type EnvironmentSpec struct {
-	// Project is the name of the owning Project.
-	// +required
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=61
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="project is immutable"
-	Project string `json:"project"`
-
 	// DisplayName is the label shown in the UI. Defaults to metadata.name.
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
@@ -64,24 +57,24 @@ type EnvironmentStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
-// Environment is one copy of a Project, such as staging or production. Each
-// Environment gets a namespace with the same name.
+// Environment is one copy of a Project, such as staging or production. It
+// lives in the Project's namespace and gets the namespace
+// <project>-<environment> for its ServiceInstances.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,categories=vyft
-// +kubebuilder:printcolumn:name="Project",type=string,JSONPath=`.spec.project`
+// +kubebuilder:resource:scope=Namespaced,categories=vyft
+// +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=`.status.namespace`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="name must be lowercase letters, digits and '-', start with a letter and end with a letter or digit"
-// +kubebuilder:validation:XValidation:rule="self.metadata.name.startsWith(self.spec.project + '-')",message="name must start with the project name followed by '-'"
-// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63",message="name must be at most 63 characters"
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 61",message="name must be at most 61 characters"
 type Environment struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	// +required
-	Spec EnvironmentSpec `json:"spec"`
+	// +optional
+	Spec EnvironmentSpec `json:"spec,omitempty"`
 
 	// +optional
 	Status EnvironmentStatus `json:"status,omitempty"`
